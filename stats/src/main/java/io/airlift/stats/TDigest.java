@@ -555,9 +555,95 @@ public class TDigest
         tempWeights = null;
     }
 
+    // scalar specialization of valuesAt() that avoids allocating the quantile and result arrays;
+    // its edge checks and centroid walk mirror valuesAt() and must be kept in sync with it
     public double valueAt(double quantile)
     {
-        return valuesAt(quantile)[0];
+        if (quantile < 0 || quantile > 1) {
+            throw new IllegalArgumentException("quantiles should be in [0, 1] range");
+        }
+
+        if (centroidCount == 0) {
+            return Double.NaN;
+        }
+
+        mergeIfNeeded(internalCompressionFactor(compression));
+
+        if (centroidCount == 1) {
+            return means[0];
+        }
+
+        // offset into the theoretical sequence of all values
+        double offset = quantile * totalWeight;
+
+        // lowest value
+        if (offset < 1) {
+            return min;
+        }
+        // between bottom and first centroid
+        if (offset < weights[0] / 2) {
+            return min + interpolate(offset, 1, min, weights[0] / 2, means[0]);
+        }
+        // between last centroid and top, but not the greatest value
+        if (offset <= totalWeight - 1 && totalWeight - offset <= weights[centroidCount - 1] / 2 && weights[centroidCount - 1] / 2 > 1) {
+            return valueInUpperTail(offset);
+        }
+        // greatest value
+        if (offset >= totalWeight - 1) {
+            return max;
+        }
+
+        double weightSoFar = weights[0] / 2;
+        int currentCentroid = 0;
+        double delta = (weights[currentCentroid] + weights[currentCentroid + 1]) / 2;
+        while (currentCentroid < centroidCount - 1 && weightSoFar + delta <= offset) {
+            weightSoFar += delta;
+            currentCentroid++;
+            if (currentCentroid < centroidCount - 1) {
+                delta = (weights[currentCentroid] + weights[currentCentroid + 1]) / 2;
+            }
+        }
+        // past the last centroid
+        if (currentCentroid == centroidCount - 1) {
+            // between last centroid and top, but not the greatest value
+            if (offset <= totalWeight - 1 && weights[centroidCount - 1] / 2 > 1) {
+                return valueInUpperTail(offset);
+            }
+            // greatest value
+            return max;
+        }
+        return valueBetweenCentroids(currentCentroid, offset - weightSoFar, delta);
+    }
+
+    // value for an offset between the last centroid and the top, but not the greatest value
+    private double valueInUpperTail(double offset)
+    {
+        // we interpolate back from the end, so the value is negative
+        return max + interpolate(totalWeight - offset, 1, max, weights[centroidCount - 1] / 2, means[centroidCount - 1]);
+    }
+
+    // value for an offset that falls between currentCentroid and the next one, given relative to the midpoint of currentCentroid
+    private double valueBetweenCentroids(int currentCentroid, double offsetFromCentroid, double sectionLength)
+    {
+        // single-sample cluster on the left (current centroid) and the quantile falls within that cluster
+        if (weights[currentCentroid] == 1 && offsetFromCentroid < weights[currentCentroid] / 2) {
+            return means[currentCentroid];
+        }
+        // single-sample cluster on the right (next centroid) and the quantile falls within that cluster
+        if (weights[currentCentroid + 1] == 1 && offsetFromCentroid >= weights[currentCentroid] / 2) {
+            return means[currentCentroid + 1];
+        }
+        // the quantile falls within a multi-sample cluster. If the other cluster is single-sample, we can exclude it from interpolation
+        double interpolationOffset = offsetFromCentroid;
+        double interpolationSectionLength = sectionLength;
+        if (weights[currentCentroid] == 1) {
+            interpolationOffset -= weights[currentCentroid] / 2;
+            interpolationSectionLength = weights[currentCentroid + 1] / 2;
+        }
+        else if (weights[currentCentroid + 1] == 1) {
+            interpolationSectionLength = weights[currentCentroid] / 2;
+        }
+        return means[currentCentroid] + interpolate(interpolationOffset, 0, means[currentCentroid], interpolationSectionLength, means[currentCentroid + 1]);
     }
 
     public List<Double> valuesAt(List<Double> quantiles)
@@ -565,6 +651,7 @@ public class TDigest
         return Doubles.asList(valuesAt(Doubles.toArray(quantiles)));
     }
 
+    // valueAt() mirrors the edge checks and the centroid walk of this method: keep the two in sync
     public double[] valuesAt(double... quantiles)
     {
         if (quantiles.length == 0) {
@@ -605,8 +692,7 @@ public class TDigest
         }
         // between last centroid and top, but not the greatest value
         while (index < result.length && result[index] <= totalWeight - 1 && totalWeight - result[index] <= weights[centroidCount - 1] / 2 && weights[centroidCount - 1] / 2 > 1) {
-            // we interpolate back from the end, so the value is negative
-            result[index] = (max + interpolate(totalWeight - result[index], 1, max, weights[centroidCount - 1] / 2, means[centroidCount - 1]));
+            result[index] = valueInUpperTail(result[index]);
             index++;
         }
         // greatest value
@@ -630,8 +716,7 @@ public class TDigest
             if (currentCentroid == centroidCount - 1) {
                 // between last centroid and top, but not the greatest value
                 while (index < result.length && result[index] <= totalWeight - 1 && weights[centroidCount - 1] / 2 > 1) {
-                    // we interpolate back from the end, so the value is negative
-                    result[index] = (max + interpolate(totalWeight - result[index], 1, max, weights[centroidCount - 1] / 2, means[centroidCount - 1]));
+                    result[index] = valueInUpperTail(result[index]);
                     index++;
                 }
                 // greatest value
@@ -640,30 +725,8 @@ public class TDigest
                 }
                 return result;
             }
-            else {
-                // single-sample cluster on the left (current centroid) and the quantile falls within that cluster
-                if (weights[currentCentroid] == 1 && result[index] - weightSoFar < weights[currentCentroid] / 2) {
-                    result[index] = means[currentCentroid];
-                }
-                // single-sample cluster on the right (next centroid) and the quantile falls within that cluster
-                else if (weights[currentCentroid + 1] == 1 && result[index] - weightSoFar >= weights[currentCentroid] / 2) {
-                    result[index] = means[currentCentroid + 1];
-                }
-                // the quantile falls within a multi-sample cluster. If the other cluster is single-sample, we can exclude it from interpolation
-                else {
-                    double interpolationOffset = result[index] - weightSoFar;
-                    double interpolationSectionLength = delta;
-                    if (weights[currentCentroid] == 1) {
-                        interpolationOffset -= weights[currentCentroid] / 2;
-                        interpolationSectionLength = weights[currentCentroid + 1] / 2;
-                    }
-                    else if (weights[currentCentroid + 1] == 1) {
-                        interpolationSectionLength = weights[currentCentroid] / 2;
-                    }
-                    result[index] = (means[currentCentroid] + interpolate(interpolationOffset, 0, means[currentCentroid], interpolationSectionLength, means[currentCentroid + 1]));
-                }
-                index++;
-            }
+            result[index] = valueBetweenCentroids(currentCentroid, result[index] - weightSoFar, delta);
+            index++;
         }
 
         return result;
