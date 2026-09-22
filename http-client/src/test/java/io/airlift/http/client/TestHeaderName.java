@@ -2,6 +2,8 @@ package io.airlift.http.client;
 
 import com.google.common.collect.ImmutableMap;
 import io.airlift.json.JsonCodec;
+import org.eclipse.jetty.http.HttpField;
+import org.eclipse.jetty.http.HttpHeader;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -10,6 +12,7 @@ import static io.airlift.http.client.HeaderNames.ACCESS_CONTROL_ALLOW_PRIVATE_NE
 import static io.airlift.json.JsonCodec.jsonCodec;
 import static io.airlift.json.JsonCodec.mapJsonCodec;
 import static io.airlift.testing.EquivalenceTester.equivalenceTester;
+import static java.util.Locale.ENGLISH;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class TestHeaderName
@@ -21,6 +24,20 @@ public class TestHeaderName
                 .addEquivalentGroup(HeaderName.of("foo"), HeaderName.of("FOO"), HeaderName.of("foo"))
                 .addEquivalentGroup(HeaderName.of("bar"), HeaderName.of("BAR"), HeaderName.of("bar"))
                 .check();
+    }
+
+    @Test
+    public void testKnownHeadersAreShared()
+    {
+        for (HttpHeader header : HttpHeader.values()) {
+            HeaderName name = HeaderName.of(new HttpField(header, "x"));
+            assertThat(name.toString()).isEqualTo(header.lowerCaseName());
+            assertThat(HeaderName.of(header.asString())).isSameAs(name);
+            assertThat(HeaderName.of(header.asString().toUpperCase(ENGLISH))).isSameAs(name);
+        }
+        assertThat(HeaderName.of("X-Custom")).isNotSameAs(HeaderName.of("X-Custom"));
+        assertThat(HeaderName.of("Content-Type-Extra").toString()).isEqualTo("content-type-extra");
+        assertThat(HeaderName.of("X-\u00dcnicode").toString()).isEqualTo("x-\u00fcnicode");
     }
 
     @Test
