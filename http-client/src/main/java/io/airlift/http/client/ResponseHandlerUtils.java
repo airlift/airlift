@@ -1,5 +1,6 @@
 package io.airlift.http.client;
 
+import com.google.common.base.Ascii;
 import com.google.common.net.MediaType;
 
 import java.io.ByteArrayInputStream;
@@ -9,6 +10,7 @@ import java.io.UncheckedIOException;
 import java.net.ConnectException;
 import java.net.URI;
 import java.util.Arrays;
+import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Throwables.throwIfUnchecked;
@@ -68,11 +70,26 @@ public final class ResponseHandlerUtils
 
     public static boolean isJsonUtf8Content(Response response)
     {
-        return response.getHeader(CONTENT_TYPE)
-                .map(MediaType::parse)
-                // Empty charset is considered UTF-8
-                .map(type -> type.type().equals("application") && type.subtype().equals("json") && type.charset().toJavaUtil().map(UTF_8::equals).orElse(true))
-                .orElse(false);
+        Optional<String> contentType = response.getHeader(CONTENT_TYPE);
+        if (contentType.isEmpty()) {
+            return false;
+        }
+        String value = contentType.orElseThrow();
+        // Fast path for the common values, avoiding the expensive and allocation-heavy MediaType.parse()
+        if (isJsonUtf8ContentType(value)) {
+            return true;
+        }
+        MediaType type = MediaType.parse(value);
+        // Empty charset is considered UTF-8
+        return type.type().equals("application") && type.subtype().equals("json") && type.charset().toJavaUtil().map(UTF_8::equals).orElse(true);
+    }
+
+    // Matches only values that MediaType.parse() accepts as application/json with a UTF-8 or absent charset
+    private static boolean isJsonUtf8ContentType(String value)
+    {
+        return Ascii.equalsIgnoreCase(value, "application/json")
+                || Ascii.equalsIgnoreCase(value, "application/json; charset=utf-8")
+                || Ascii.equalsIgnoreCase(value, "application/json;charset=utf-8");
     }
 
     public static boolean isEventStreamContent(Response response)
