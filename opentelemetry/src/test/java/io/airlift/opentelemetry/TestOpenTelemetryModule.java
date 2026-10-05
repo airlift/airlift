@@ -1,6 +1,8 @@
 package io.airlift.opentelemetry;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.inject.Inject;
 import com.google.inject.Injector;
 import io.airlift.bootstrap.Bootstrap;
 import io.airlift.node.NodeInfo;
@@ -14,6 +16,7 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.propagation.TextMapGetter;
 import io.opentelemetry.context.propagation.TextMapPropagator;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.logs.LogRecordProcessor;
 import io.opentelemetry.sdk.logs.SdkLoggerProvider;
 import io.opentelemetry.sdk.logs.data.LogRecordData;
@@ -23,6 +26,7 @@ import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.metrics.export.MetricProducer;
 import io.opentelemetry.sdk.metrics.export.MetricReader;
 import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader;
+import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.testing.exporter.InMemoryLogRecordExporter;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricExporter;
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader;
@@ -34,6 +38,7 @@ import io.opentelemetry.semconv.DeploymentAttributes;
 import io.opentelemetry.semconv.ServiceAttributes;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +50,9 @@ import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
 import static io.opentelemetry.api.common.AttributeKey.stringKey;
 import static java.util.Map.entry;
+import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class TestOpenTelemetryModule
 {
@@ -384,5 +391,99 @@ public class TestOpenTelemetryModule
         // a value containing control characters is dropped entirely, not merely truncated, since it
         // could otherwise be used to forge extra log lines or header entries
         assertThat(extracted.getEntryValue("note")).isNull();
+    }
+
+    @Test
+    void testSpanFilterDisabledByDefault()
+    {
+        Injector injector = new Bootstrap(
+                new TestingNodeModule(),
+                new OpenTelemetryModule("testService", "testVersion"),
+                binder -> newSetBinder(binder, SpanProcessor.class).addBinding()
+                        .toInstance(SimpleSpanProcessor.create(InMemorySpanExporter.create())))
+                .doNotInitializeLogging()
+                .quiet()
+                .initialize();
+
+        assertThat(injector.getInstance(OpenTelemetry.class)).isInstanceOf(OpenTelemetrySdk.class);
+        assertThat(injector.getInstance(Tracer.class).getClass().getName())
+                .isEqualTo("io.opentelemetry.sdk.trace.SdkTracer");
+    }
+
+    @Test
+    void testSpanFilter()
+    {
+        @SuppressWarnings("resource")
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+
+        Injector injector = new Bootstrap(
+                new TestingNodeModule(),
+                new OpenTelemetryModule("testService", "testVersion"),
+                binder -> newSetBinder(binder, SpanProcessor.class).addBinding()
+                        .toInstance(SimpleSpanProcessor.create(exporter)))
+                .setRequiredConfigurationProperty("otel.tracing.span-filter.drop", "testService=>process, catalog.*=>listTables")
+                .doNotInitializeLogging()
+                .quiet()
+                .initialize();
+
+        Tracer tracer = injector.getInstance(Tracer.class);
+        OpenTelemetry openTelemetry = injector.getInstance(OpenTelemetry.class);
+        assertThat(openTelemetry).isInstanceOf(FilteringOpenTelemetry.class);
+
+        assertThat(openTelemetry.getMeterProvider().getClass().getName()).isEqualTo("io.opentelemetry.sdk.OpenTelemetrySdk$ObfuscatedMeterProvider");
+        assertThat(openTelemetry.getLogsBridge().getClass().getName()).isEqualTo("io.opentelemetry.sdk.OpenTelemetrySdk$ObfuscatedLoggerProvider");
+        assertThat(openTelemetry.getPropagators().getTextMapPropagator().fields()).contains("traceparent", "baggage");
+
+        tracer.spanBuilder("process").startSpan().end();
+        tracer.spanBuilder("kept").startSpan().end();
+        openTelemetry.getTracer("catalog.hive").spanBuilder("listTables").startSpan().end();
+        openTelemetry.getTracer("testService").spanBuilder("process").startSpan().end();
+        openTelemetry.getTracer("catalog.hive").spanBuilder("keptByScope").startSpan().end();
+
+        assertThat(exporter.getFinishedSpanItems()).extracting(SpanData::getName).containsExactly("kept", "keptByScope");
+    }
+
+    @Test
+    void testMetricProducerCanInjectTracer()
+    {
+        Injector injector = new Bootstrap(
+                new TestingNodeModule(),
+                new OpenTelemetryModule("testService", "testVersion"),
+                binder -> newSetBinder(binder, MetricProducer.class).addBinding().to(TracerMetricProducer.class))
+                .doNotInitializeLogging()
+                .quiet()
+                .initialize();
+
+        assertThat(injector.getInstance(OpenTelemetry.class)).isInstanceOf(OpenTelemetrySdk.class);
+    }
+
+    private static class TracerMetricProducer
+            implements MetricProducer
+    {
+        @Inject
+        TracerMetricProducer(Tracer tracer)
+        {
+            requireNonNull(tracer, "tracer is null");
+        }
+
+        @Override
+        public Collection<MetricData> produce(Resource resource)
+        {
+            return ImmutableList.of();
+        }
+    }
+
+    @Test
+    void testSpanFilterInvalidRule()
+    {
+        Bootstrap bootstrap = new Bootstrap(
+                new TestingNodeModule(),
+                new OpenTelemetryModule("testService", "testVersion"))
+                .setRequiredConfigurationProperty("otel.tracing.span-filter.drop", "process;children=keep")
+                .doNotInitializeLogging()
+                .quiet();
+
+        assertThatThrownBy(bootstrap::initialize)
+                .hasStackTraceContaining("Invalid children mode 'keep' in span filter rule: process;children=keep");
     }
 }
