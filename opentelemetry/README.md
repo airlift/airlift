@@ -97,6 +97,28 @@ begin receiving records after Guice initialization; records emitted before then 
 Logs written before Airlift logging is configured remain on the early console path and are not
 replayed.
 
+## Span Filter
+
+`otel.tracing.span-filter.drop` drops spans before they are created. It takes a comma-separated
+list of `[scope-glob=>]name-glob[;children=reparent|drop]` rules:
+
+```properties
+otel.tracing.span-filter.drop=trino=>process, trino.catalog.*=>listTables;children=drop
+```
+
+- The scope is the instrumentation scope of the tracer. For the `Tracer` that `OpenTelemetryModule`
+  binds, the scope is the service name. A rule without a scope applies to every tracer.
+- The name is the name that the span is created with. HTTP server spans are created with the raw
+  request URI, for example `GET /v1/task/q1/results/0`. The JAX-RS filter later renames them to
+  the route, so a route name copied from a trace UI does not match.
+- `*` is the only wildcard and matches any sequence of characters. Matching is case-sensitive and
+  applies to the whole string.
+- The first matching rule wins.
+- With `children=reparent` (the default), the children of a dropped span attach to the parent of
+  the dropped span. If the dropped span has no valid parent, the whole trace is dropped.
+- With `children=drop`, the dropped span and all of its children are not sampled. Context
+  propagated from the dropped subtree also carries an unsampled `traceparent`.
+
 ## Native OpenTelemetry Stats
 
 Applications that use OpenTelemetry as their primary metrics path should usually configure the stats
