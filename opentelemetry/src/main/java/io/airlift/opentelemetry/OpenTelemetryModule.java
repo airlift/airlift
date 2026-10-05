@@ -94,16 +94,18 @@ public class OpenTelemetryModule
             Optional<Provider<LogRecordProcessor>> exporterLogRecordProcessor,
             Optional<OpenTelemetryLogHandler> logHandler,
             SdkTracerProvider tracerProvider,
+            FilteringTracerProvider filteringTracerProvider,
             SdkMeterProvider meterProvider,
             SdkLoggerProvider loggerProvider,
-            BaggageConfig baggageConfig)
+            BaggageConfig baggageConfig,
+            OpenTelemetryConfig config)
     {
         logHandler.ifPresent(handler -> handler.addLogRecordProcessors(logRecordProcessors));
         if (spanProcessors.isEmpty() && metricReaders.isEmpty() && metricProducers.isEmpty() && logRecordProcessors.isEmpty() && exporterLogRecordProcessor.isEmpty() && logHandler.isEmpty()) {
             return OpenTelemetry.noop();
         }
 
-        return OpenTelemetrySdk.builder()
+        OpenTelemetrySdk openTelemetry = OpenTelemetrySdk.builder()
                 .setTracerProvider(tracerProvider)
                 .setMeterProvider(meterProvider)
                 .setLoggerProvider(loggerProvider)
@@ -111,6 +113,11 @@ public class OpenTelemetryModule
                         W3CTraceContextPropagator.getInstance(),
                         new AllowlistBaggagePropagator(baggageConfig))))
                 .build();
+
+        if (config.getSpanFilterRules().isEmpty()) {
+            return openTelemetry;
+        }
+        return new FilteringOpenTelemetry(openTelemetry, filteringTracerProvider);
     }
 
     @Provides
@@ -156,7 +163,14 @@ public class OpenTelemetryModule
 
     @Provides
     @Singleton
-    public Tracer createTracer(Set<SpanProcessor> spanProcessors, SdkTracerProvider tracerProvider)
+    FilteringTracerProvider createFilteringTracerProvider(SdkTracerProvider tracerProvider, OpenTelemetryConfig config)
+    {
+        return new FilteringTracerProvider(tracerProvider, config.getSpanFilterRules());
+    }
+
+    @Provides
+    @Singleton
+    public Tracer createTracer(Set<SpanProcessor> spanProcessors, FilteringTracerProvider tracerProvider)
     {
         if (spanProcessors.isEmpty()) {
             return TracerProvider.noop().get("noop");
