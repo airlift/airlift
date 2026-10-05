@@ -96,14 +96,15 @@ public class OpenTelemetryModule
             SdkTracerProvider tracerProvider,
             SdkMeterProvider meterProvider,
             SdkLoggerProvider loggerProvider,
-            BaggageConfig baggageConfig)
+            BaggageConfig baggageConfig,
+            OpenTelemetryConfig config)
     {
         logHandler.ifPresent(handler -> handler.addLogRecordProcessors(logRecordProcessors));
         if (spanProcessors.isEmpty() && metricReaders.isEmpty() && metricProducers.isEmpty() && logRecordProcessors.isEmpty() && exporterLogRecordProcessor.isEmpty() && logHandler.isEmpty()) {
             return OpenTelemetry.noop();
         }
 
-        return OpenTelemetrySdk.builder()
+        OpenTelemetrySdk openTelemetry = OpenTelemetrySdk.builder()
                 .setTracerProvider(tracerProvider)
                 .setMeterProvider(meterProvider)
                 .setLoggerProvider(loggerProvider)
@@ -111,6 +112,11 @@ public class OpenTelemetryModule
                         W3CTraceContextPropagator.getInstance(),
                         new AllowlistBaggagePropagator(baggageConfig))))
                 .build();
+
+        if (config.getSpanFilterRules().isEmpty()) {
+            return openTelemetry;
+        }
+        return new FilteringOpenTelemetry(openTelemetry, new FilteringTracerProvider(tracerProvider, config.getSpanFilterRules()));
     }
 
     @Provides
@@ -156,12 +162,12 @@ public class OpenTelemetryModule
 
     @Provides
     @Singleton
-    public Tracer createTracer(Set<SpanProcessor> spanProcessors, SdkTracerProvider tracerProvider)
+    public Tracer createTracer(Set<SpanProcessor> spanProcessors, OpenTelemetry openTelemetry)
     {
         if (spanProcessors.isEmpty()) {
             return TracerProvider.noop().get("noop");
         }
-        return tracerProvider.get(serviceName);
+        return openTelemetry.getTracerProvider().get(serviceName);
     }
 
     @Provides
