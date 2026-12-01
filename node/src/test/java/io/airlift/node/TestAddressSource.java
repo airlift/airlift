@@ -15,7 +15,11 @@ package io.airlift.node;
 
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.SNIHostName;
+
 import java.net.InetAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Optional;
 
 import static io.airlift.node.AddressToHostname.encodeAddressAsHostname;
@@ -32,6 +36,25 @@ public class TestAddressSource
         verifyEncoding("2001:db8:85a3::8a2e:370:7334", "x2001-db8-85a3--8a2e-370-7334.ip");
         verifyEncoding("2001:db8:85a3:0000::8a2e:0370:7334", "x2001-db8-85a3--8a2e-370-7334.ip");
         verifyEncoding("::1", "x--1.ip");
+    }
+
+    @Test
+    public void testTrailingZeroCompression()
+            throws URISyntaxException
+    {
+        String hostname = encodeAddressAsHostname(InetAddress.ofLiteral("2001:db8:1:2:3::"));
+        assertThat(new URI("https", null, hostname, 443, "/", null, null).getHost()).isEqualTo(hostname);
+        assertThat(new SNIHostName(hostname).getAsciiName()).isEqualTo(hostname);
+        verifyEncoding("2001:db8:1:2:3::", "x2001-db8-1-2-3--0.ip");
+        verifyEncoding("2001:db8:1:2:3:4::", "x2001-db8-1-2-3-4--0.ip");
+        verifyEncoding("::", "x--0.ip");
+    }
+
+    @Test
+    public void testScopedIpEncoding()
+    {
+        verifyEncoding("2001:db8::5%1", "x2001-db8--5.ip");
+        verifyEncoding("2001:db8::%1", "x2001-db8--0.ip");
     }
 
     @Test
