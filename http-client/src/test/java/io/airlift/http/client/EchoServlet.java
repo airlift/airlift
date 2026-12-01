@@ -29,6 +29,7 @@ import java.net.URI;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -39,6 +40,7 @@ public final class EchoServlet
     private URI requestUri;
     private final ListMultimap<HeaderName, String> requestHeaders = ArrayListMultimap.create();
     private byte[] requestBytes;
+    private final AtomicInteger inFlight = new AtomicInteger();
 
     private int responseStatusCode = 200;
     private final ListMultimap<String, String> responseHeaders = ArrayListMultimap.create();
@@ -48,15 +50,29 @@ public final class EchoServlet
     protected void service(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException
     {
+        inFlight.incrementAndGet();
+        try {
+            doService(request, response);
+        }
+        finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    private void doService(HttpServletRequest request, HttpServletResponse response)
+            throws ServletException, IOException
+    {
         requestMethod = request.getMethod();
         requestUri = URI.create(request.getRequestURL().toString());
         if (request.getQueryString() != null) {
             requestUri = URI.create(requestUri.toASCIIString() + "?" + request.getQueryString());
         }
 
-        requestHeaders.clear();
-        for (String name : Collections.list(request.getHeaderNames())) {
-            requestHeaders.putAll(HeaderName.of(name), Collections.list(request.getHeaders(name)));
+        synchronized (requestHeaders) {
+            requestHeaders.clear();
+            for (String name : Collections.list(request.getHeaderNames())) {
+                requestHeaders.putAll(HeaderName.of(name), Collections.list(request.getHeaders(name)));
+            }
         }
 
         try (InputStream inputStream = request.getInputStream()) {
@@ -87,6 +103,15 @@ public final class EchoServlet
             response.sendRedirect(request.getParameter("redirect"));
         }
 
+        if (request.getParameter("incomplete") != null) {
+            // terminate the response abruptly after committing a longer-than-written
+            // content length so the client observes a premature EOF
+            response.setContentLength(100);
+            response.getOutputStream().write(new byte[] {1});
+            response.getOutputStream().flush();
+            throw new ServletException("abrupt response termination");
+        }
+
         if (responseBody != null) {
             response.getOutputStream().write(responseBody.getBytes(UTF_8));
         }
@@ -102,14 +127,23 @@ public final class EchoServlet
         return requestUri;
     }
 
+    public int getInFlight()
+    {
+        return inFlight.get();
+    }
+
     public ListMultimap<HeaderName, String> getRequestHeaders()
     {
-        return ImmutableListMultimap.copyOf(requestHeaders);
+        synchronized (requestHeaders) {
+            return ImmutableListMultimap.copyOf(requestHeaders);
+        }
     }
 
     public List<String> getRequestHeaders(HeaderName name)
     {
-        return requestHeaders.get(name);
+        synchronized (requestHeaders) {
+            return List.copyOf(requestHeaders.get(name));
+        }
     }
 
     public byte[] getRequestBytes()

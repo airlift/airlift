@@ -8,6 +8,8 @@ import io.airlift.http.client.StreamingResponse;
 import io.airlift.units.DataSize;
 import org.junit.jupiter.api.Test;
 
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.Optional;
 
 import static io.airlift.http.client.jetty.JettyHttpClient.maxPooledBufferSize;
@@ -44,8 +46,22 @@ public class TestJettyHttpClient
             throws Exception
     {
         try (JettyHttpClient client = server.createClient(config)) {
-            return client.execute(request, responseHandler);
+            return executeRequest(client, request, responseHandler);
         }
+    }
+
+    @Override
+    public <T, E extends Exception> T executeRequest(JettyHttpClient client, Request request, ResponseHandler<T, E> responseHandler)
+            throws E
+    {
+        return client.execute(request, responseHandler);
+    }
+
+    @Test
+    public void testInterruptedBodyReadIsNotTransportFailure()
+    {
+        assertThat(JettyHttpClient.isTransportFailure(new InterruptedIOException())).isFalse();
+        assertThat(JettyHttpClient.isTransportFailure(new SocketTimeoutException())).isTrue();
     }
 
     @Test

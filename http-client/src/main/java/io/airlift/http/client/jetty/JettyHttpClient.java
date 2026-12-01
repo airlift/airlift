@@ -2,6 +2,9 @@ package io.airlift.http.client.jetty;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader;
+import com.google.common.cache.LoadingCache;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -18,6 +21,7 @@ import io.airlift.http.client.HttpStatusListener;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.RequestStats;
 import io.airlift.http.client.ResponseHandler;
+import io.airlift.http.client.ResponseTooLargeException;
 import io.airlift.http.client.StaticBodyGenerator;
 import io.airlift.http.client.StreamingBodyGenerator;
 import io.airlift.http.client.StreamingResponse;
@@ -49,6 +53,7 @@ import org.eclipse.jetty.client.AbstractConnectionPool;
 import org.eclipse.jetty.client.BasicAuthentication.BasicResult;
 import org.eclipse.jetty.client.ByteBufferRequestContent;
 import org.eclipse.jetty.client.BytesRequestContent;
+import org.eclipse.jetty.client.Connection;
 import org.eclipse.jetty.client.ContentDecoder;
 import org.eclipse.jetty.client.Destination;
 import org.eclipse.jetty.client.HttpClient;
@@ -71,8 +76,10 @@ import org.eclipse.jetty.compression.Compression;
 import org.eclipse.jetty.compression.client.CompressionContentDecoderFactory;
 import org.eclipse.jetty.http.HttpCookieStore;
 import org.eclipse.jetty.http.HttpVersion;
+import org.eclipse.jetty.http2.HTTP2Session;
 import org.eclipse.jetty.http2.client.HTTP2Client;
 import org.eclipse.jetty.http2.client.transport.ClientConnectionFactoryOverHTTP2;
+import org.eclipse.jetty.http2.client.transport.internal.HttpConnectionOverHTTP2;
 import org.eclipse.jetty.io.ArrayByteBufferPool;
 import org.eclipse.jetty.io.ByteBufferPool;
 import org.eclipse.jetty.io.ClientConnectionFactory;
@@ -98,17 +105,22 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.SelectableChannel;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -117,6 +129,7 @@ import java.util.Queue;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
@@ -126,6 +139,7 @@ import java.util.stream.Stream;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Throwables.getCausalChain;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.net.InetAddresses.isInetAddress;
@@ -142,6 +156,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.jetty.client.ConnectionPoolAccessor.getActiveConnections;
+import static org.eclipse.jetty.client.ConnectionPoolAccessor.getConnections;
 import static org.eclipse.jetty.client.HttpClient.normalizePort;
 import static org.eclipse.jetty.http.HttpHeader.PROXY_AUTHORIZATION;
 
@@ -154,6 +169,7 @@ public class JettyHttpClient
     static final AttributeKey<Boolean> EXCEPTION_ESCAPED = AttributeKey.booleanKey("exception.escaped");
 
     private static final String STATS_KEY = "airlift_stats";
+    private static final String RESET_EPOCH_KEY = "airlift_reset_epoch";
 
     private static final AtomicLong NAME_COUNTER = new AtomicLong();
 
@@ -175,9 +191,20 @@ public class JettyHttpClient
     private final Duration idleTimeout;
     private final boolean recordRequestComplete;
     private final boolean logEnabled;
+    private final boolean resetConnectionsOnFailure;
+    // source of unique even epoch values: replacement entries are created from it and settled
+    // entries are moved to fresh values from it after each reset, so every epoch a callback can
+    // observe is unique and a stale pre-eviction epoch can never match a replacement entry
+    private final AtomicLong resetEpochBase = new AtomicLong(2);
+    // leave headroom for large origin sets and retain idle epochs beyond the default request timeout
+    private final LoadingCache<OriginKey, AtomicLong> resetEpochs = CacheBuilder.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterAccess(java.time.Duration.ofMinutes(10))
+            .build(CacheLoader.<OriginKey, AtomicLong>from(_ -> new AtomicLong(resetEpochBase.getAndAdd(2))));
     private final MonitoredQueuedThreadPoolMBean monitoredQueuedThreadPoolMBean;
     private final ConnectionStats connectionStats;
     private final RequestStats stats = new RequestStats();
+    private final AtomicLong resetCount = new AtomicLong();
     private final CachedDistribution queuedRequestsPerDestination;
     private final CachedDistribution activeConnectionsPerDestination;
     private final CachedDistribution idleConnectionsPerDestination;
@@ -274,6 +301,7 @@ public class JettyHttpClient
         requestTimeout = config.getRequestTimeout();
         idleTimeout = config.getIdleTimeout();
         recordRequestComplete = config.getRecordRequestComplete();
+        resetConnectionsOnFailure = config.isResetConnectionsOnFailure();
 
         SslContextFactory.Client sslContextFactory = maybeSslContextFactory.orElseGet(() -> getSslContextFactory(config, environment));
 
@@ -392,6 +420,13 @@ public class JettyHttpClient
                 }
             };
             httpClient.getContentDecoderFactories().put(placeholder);
+        }
+
+        if (resetConnectionsOnFailure) {
+            // Request attributes and request-local listeners are not copied to redirect requests.
+            // A client-wide queued listener stamps every actual request, including each redirect.
+            httpClient.getRequestListeners().addQueuedListener(request ->
+                    request.attribute(RESET_EPOCH_KEY, currentEpoch(request.getURI())));
         }
 
         try {
@@ -910,6 +945,7 @@ public class JettyHttpClient
 
         // create jetty request and response listener
         RequestContext context = buildRequestContext(request);
+        long requestEpoch = currentEpoch(request.getUri());
 
         InputStreamResponseListener listener = new InputStreamResponseListener();
         // fire the request
@@ -933,6 +969,7 @@ public class JettyHttpClient
             requestLogger.log(context.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
             context.request().abort(e);
             IO.close(listener);
+            resetConnectionsOnFailure(request.getUri(), lastRequest(context.request()), requestEpoch, e);
             return new InternalExceptionResponse<>(exceptionHandler.handleException(request, e));
         }
         catch (ExecutionException e) {
@@ -940,6 +977,7 @@ public class JettyHttpClient
             requestLogger.log(context.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
             IO.close(listener);
             Throwable cause = e.getCause();
+            resetConnectionsOnFailure(request.getUri(), lastRequest(context.request()), requestEpoch, cause);
             if (cause instanceof Exception) {
                 return new InternalExceptionResponse<>(exceptionHandler.handleException(request, (Exception) cause));
             }
@@ -961,7 +999,9 @@ public class JettyHttpClient
         long responseStart = System.nanoTime();
 
         try {
-            InputStream inputStream = listener.getInputStream();
+            InputStream inputStream = new TransportFailureInputStream(
+                    listener.getInputStream(),
+                    failure -> resetConnectionsOnFailure(request.getUri(), response.getRequest(), requestEpoch, failure));
             if (maxResponseContentLength.isPresent()) {
                 inputStream = new ThrowingLimitingInputStream(inputStream, maxResponseContentLength.orElseThrow());
             }
@@ -1040,7 +1080,17 @@ public class JettyHttpClient
         RequestContext jettyRequest = buildRequestContext(request);
 
         DataSize maxResponseContentLength = getMaxResponseContentLength(request);
-        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete);
+        URI initialUri = request.getUri();
+        long initialRequestEpoch = currentEpoch(initialUri);
+        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(
+                request,
+                jettyRequest.request(),
+                jettyRequest.sizeListener()::getBytes,
+                responseHandler,
+                span,
+                stats,
+                recordRequestComplete,
+                (failedRequest, failure) -> resetConnectionsOnFailure(initialUri, failedRequest, initialRequestEpoch, failure));
         JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, Ints.saturatedCast(maxResponseContentLength.toBytes()));
 
         try {
@@ -1052,7 +1102,7 @@ public class JettyHttpClient
             }
             // normally this is a rejected execution exception because the client has been closed
             requestLogger.log(jettyRequest.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
-            future.failed(e);
+            future.failed(jettyRequest.request(), e);
             return future;
         }
     }
@@ -1198,6 +1248,18 @@ public class JettyHttpClient
         return requestTimeout.toMillis();
     }
 
+    @VisibleForTesting
+    public boolean isResetConnectionsOnFailure()
+    {
+        return resetConnectionsOnFailure;
+    }
+
+    @Managed
+    public long getResetConnectionCount()
+    {
+        return resetCount.get();
+    }
+
     @Override
     @Managed
     @Flatten
@@ -1205,6 +1267,203 @@ public class JettyHttpClient
     {
         return stats;
     }
+
+    private static org.eclipse.jetty.client.Request lastRequest(HttpRequest initialRequest)
+    {
+        HttpExchange lastExchange = initialRequest.getConversation().getExchanges().peekLast();
+        return lastExchange == null ? initialRequest : lastExchange.getRequest();
+    }
+
+    private long currentEpoch(URI uri)
+    {
+        if (!resetConnectionsOnFailure) {
+            return 0;
+        }
+        try {
+            return resetEpochs.getUnchecked(OriginKey.from(uri)).get();
+        }
+        catch (RuntimeException e) {
+            log.debug(e, "Failed to resolve reset epoch for %s", uri);
+            return 0;
+        }
+    }
+
+    private void resetConnectionsOnFailure(URI initialUri, org.eclipse.jetty.client.Request failedRequest, long initialRequestEpoch, Throwable failure)
+    {
+        // must never throw: this runs on the failure path of sync and async requests,
+        // an exception here would replace the original failure or hang the future
+        try {
+            doResetConnectionsOnFailure(initialUri, failedRequest, initialRequestEpoch, failure);
+        }
+        catch (Throwable t) {
+            log.warn(t, "Unexpected error while resetting connections after transport failure");
+        }
+    }
+
+    private void doResetConnectionsOnFailure(URI initialUri, org.eclipse.jetty.client.Request failedRequest, long initialRequestEpoch, Throwable failure)
+    {
+        if (!resetConnectionsOnFailure || isClosed() || !isTransportFailure(failure)) {
+            return;
+        }
+
+        URI failedUri = failedRequest.getURI();
+        OriginKey failedOrigin = OriginKey.from(failedUri);
+        OriginKey initialOrigin = OriginKey.from(initialUri);
+        Long failedRequestEpoch = (Long) failedRequest.getAttributes().get(RESET_EPOCH_KEY);
+        long expectedEpoch;
+        if (failedRequestEpoch != null) {
+            expectedEpoch = failedRequestEpoch;
+        }
+        else if (failedOrigin.equals(initialOrigin)) {
+            // A failure can happen before the initial request is queued.
+            expectedEpoch = initialRequestEpoch;
+        }
+        else {
+            // Never adopt a redirected origin's current epoch at failure time: another
+            // failure may already have reset it and created replacement connections.
+            return;
+        }
+        AtomicLong epoch = resetEpochs.getUnchecked(failedOrigin);
+
+        // Epochs are even when idle and odd while a reset is in progress. Only the first
+        // failure of an idle epoch may reset: a stale callback fails the CAS before any
+        // connection is touched, and a request that started while a reset was in progress
+        // carries an odd epoch and is rejected by the parity check, so neither can close
+        // freshly rebuilt connections.
+        if ((expectedEpoch & 1L) != 0L || !epoch.compareAndSet(expectedEpoch, expectedEpoch + 1)) {
+            return;
+        }
+
+        ConnectionResetResult result;
+        long settledEpoch;
+        try {
+            result = resetConnections(failedOrigin);
+        }
+        catch (Throwable t) {
+            result = new ConnectionResetResult(0, t);
+        }
+        finally {
+            // settle to a fresh value from the shared base: replacement entries created after
+            // an eviction are also taken from this base, so settled epochs are unique and a
+            // callback holding a pre-eviction epoch can never match a replacement entry
+            settledEpoch = resetEpochBase.getAndAdd(2);
+            epoch.set(settledEpoch);
+        }
+        if (result.failure() != null) {
+            log.warn(result.failure(), "Failed to reset connections to %s after transport failure", failedOrigin);
+            if (failure != null && failure != result.failure()) {
+                failure.addSuppressed(result.failure());
+            }
+        }
+        if (result.closedCount() > 0) {
+            resetCount.incrementAndGet();
+            List<Throwable> causes = getCausalChain(failure);
+            log.info("Closed %s connections to %s after transport failure %s, epoch %s",
+                    result.closedCount(),
+                    failedOrigin,
+                    causes.get(causes.size() - 1).getClass().getName(),
+                    settledEpoch);
+        }
+        else {
+            log.debug("No connections to close for %s after transport failure, epoch %s", failedOrigin, settledEpoch);
+        }
+    }
+
+    @VisibleForTesting
+    static boolean isTransportFailure(Throwable failure)
+    {
+        if (failure == null) {
+            return false;
+        }
+        List<Throwable> causes = getCausalChain(failure);
+        if (causes.stream().anyMatch(cause -> cause instanceof CancellationException
+                || cause instanceof RequestCancelledException
+                || cause instanceof InterruptedException
+                // InputStreamResponseListener converts an interrupted body read to this exact type.
+                || cause.getClass() == InterruptedIOException.class
+                || cause instanceof RejectedExecutionException
+                || cause instanceof ResponseTooLargeException
+                || cause instanceof Error)) {
+            return false;
+        }
+        return causes.stream().anyMatch(cause -> cause instanceof IOException || cause instanceof TimeoutException);
+    }
+
+    private ConnectionResetResult resetConnections(OriginKey origin)
+    {
+        List<HttpDestination> destinations = httpClient.getDestinations().stream()
+                .filter(HttpDestination.class::isInstance)
+                .map(HttpDestination.class::cast)
+                .filter(destination -> origin.matches(destination))
+                .collect(toImmutableList());
+
+        int closedCount = 0;
+        Throwable closeFailure = null;
+        for (HttpDestination destination : destinations) {
+            if (!(destination.getConnectionPool() instanceof AbstractConnectionPool pool)) {
+                continue;
+            }
+            Set<Connection> connections = getConnections(pool).stream()
+                    .collect(Collectors.toCollection(() -> Collections.newSetFromMap(new IdentityHashMap<>())));
+            for (Connection connection : connections) {
+                try {
+                    pool.remove(connection);
+                }
+                catch (Throwable t) {
+                    if (closeFailure == null) {
+                        closeFailure = t;
+                    }
+                }
+                try {
+                    IO.close(connection);
+                }
+                catch (Throwable t) {
+                    if (closeFailure == null) {
+                        closeFailure = t;
+                    }
+                }
+                if (connection instanceof HttpConnectionOverHTTP2 http2Connection
+                        && http2Connection.getSession() instanceof HTTP2Session session) {
+                    try {
+                        IO.close(session.getEndPoint());
+                    }
+                    catch (Throwable t) {
+                        if (closeFailure == null) {
+                            closeFailure = t;
+                        }
+                    }
+                }
+                closedCount++;
+            }
+        }
+        return new ConnectionResetResult(closedCount, closeFailure);
+    }
+
+    private record OriginKey(String scheme, String host, int port)
+    {
+        private static OriginKey from(URI uri)
+        {
+            requireNonNull(uri, "uri is null");
+            String scheme = requireNonNull(uri.getScheme(), "uri scheme is null");
+            String host = requireNonNull(uri.getHost(), "uri host is null");
+            return new OriginKey(scheme.toLowerCase(Locale.ROOT), host.toLowerCase(Locale.ROOT), normalizePort(scheme, uri.getPort()));
+        }
+
+        private boolean matches(HttpDestination destination)
+        {
+            return scheme.equals(destination.getOrigin().getScheme().toLowerCase(Locale.ROOT))
+                    && host.equals(destination.getOrigin().getAddress().getHost().toLowerCase(Locale.ROOT))
+                    && port == destination.getOrigin().getAddress().getPort();
+        }
+
+        @Override
+        public String toString()
+        {
+            return scheme + "://" + host + ":" + port;
+        }
+    }
+
+    private record ConnectionResetResult(int closedCount, Throwable failure) {}
 
     @Managed
     @Nested

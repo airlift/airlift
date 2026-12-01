@@ -122,7 +122,7 @@ class JettyResponseListener<T, E extends Exception>
         // the server answered early, on any protocol) still delivers the response.
         Throwable responseFailure = result.getResponseFailure();
         if (responseFailure != null) {
-            future.failed(responseFailure);
+            future.failed(result.getRequest(), responseFailure);
             return;
         }
         Response response = result.getResponse();
@@ -133,7 +133,7 @@ class JettyResponseListener<T, E extends Exception>
                 future.failed(new IllegalStateException("Result has neither response nor failure: " + result));
                 return;
             }
-            future.failed(requestFailure);
+            future.failed(result.getRequest(), requestFailure);
             return;
         }
         if (requestFailure != null) {

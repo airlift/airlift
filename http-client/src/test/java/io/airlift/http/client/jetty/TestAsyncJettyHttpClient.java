@@ -55,8 +55,15 @@ public class TestAsyncJettyHttpClient
             throws Exception
     {
         try (JettyHttpClient client = server.createClient(config)) {
-            return executeAsync(client, request, responseHandler);
+            return executeRequest(client, request, responseHandler);
         }
+    }
+
+    @Override
+    public <T, E extends Exception> T executeRequest(JettyHttpClient client, Request request, ResponseHandler<T, E> responseHandler)
+            throws E
+    {
+        return executeAsync(client, request, responseHandler);
     }
 
     @Test

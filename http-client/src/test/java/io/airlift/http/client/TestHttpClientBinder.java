@@ -57,6 +57,21 @@ public class TestHttpClientBinder
     }
 
     @Test
+    public void testResetConnectionsConfigOverride()
+    {
+        Injector injector = new Bootstrap(
+                binder -> httpClientBinder(binder)
+                        .bindHttpClient("foo", FooClient.class)
+                        .withConfigDefaults(config -> config.setResetConnectionsOnFailure(true)))
+                .setRequiredConfigurationProperty("foo.http-client.reset-connections-on-failure", "false")
+                .quiet()
+                .initialize();
+
+        JettyHttpClient httpClient = (JettyHttpClient) injector.getInstance(Key.get(HttpClient.class, FooClient.class));
+        assertThat(httpClient.isResetConnectionsOnFailure()).isFalse();
+    }
+
+    @Test
     public void testGlobalStatusListenerBinding()
     {
         HttpStatusListener globalListener1 = _ -> {};

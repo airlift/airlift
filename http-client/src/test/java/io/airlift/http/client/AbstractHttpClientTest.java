@@ -46,6 +46,7 @@ import java.net.UnknownHostException;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.UnresolvedAddressException;
 import java.nio.file.Files;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +56,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -93,6 +95,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT;
 
 @Execution(CONCURRENT)
@@ -130,6 +133,12 @@ public abstract class AbstractHttpClientTest
 
     public abstract <T, E extends Exception> T executeRequest(CloseableTestHttpServer server, HttpClientConfig config, Request request, ResponseHandler<T, E> responseHandler)
             throws Exception;
+
+    public <T, E extends Exception> T executeRequest(JettyHttpClient client, Request request, ResponseHandler<T, E> responseHandler)
+            throws E
+    {
+        return client.execute(request, responseHandler);
+    }
 
     protected static Request upgradeRequest(Request request, HttpVersion version)
     {
@@ -430,6 +439,400 @@ public abstract class AbstractHttpClientTest
             assertThat(port3).isEqualTo(port1);
             assertThat(port1).isBetween(1024, 65535);
         }
+    }
+
+    @Test
+    public void testResetConnectionsOnFailure()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig()
+                .setResetConnectionsOnFailure(true)
+                .setRequestTimeout(new Duration(2, SECONDS));
+
+        try (CloseableTestHttpServer serverA = newServer();
+                CloseableTestHttpServer serverB = newServer();
+                JettyHttpClient client = serverA.createClient(config)) {
+            URI uriA = serverA.baseURI().resolve("/?remotePort=");
+            URI uriB = serverB.baseURI().resolve("/?remotePort=");
+            Request requestA = prepareGet().setUri(uriA).build();
+            Request requestB = prepareGet().setUri(uriB).build();
+            Request warmupRequest = prepareGet()
+                    .setUri(serverA.baseURI().resolve("/?remotePort=&sleep=100"))
+                    .build();
+            ListenableFuture<StatusResponse> warmup1 = client.executeAsync(warmupRequest, createStatusResponseHandler());
+            ListenableFuture<StatusResponse> warmup2 = client.executeAsync(warmupRequest, createStatusResponseHandler());
+            int warmupPort1 = remotePort(warmup1.get());
+            int warmupPort2 = remotePort(warmup2.get());
+
+            int portA1 = remotePort(executeRequest(client, requestA, createStatusResponseHandler()));
+            int portB1 = remotePort(executeRequest(client, requestB, createStatusResponseHandler()));
+            ImmutableSet<Integer> oldPortsA = ImmutableSet.of(warmupPort1, warmupPort2, portA1);
+
+            Request failingRequest = fromRequest(requestA)
+                    .setUri(serverA.baseURI().resolve("/?remotePort=&sleep=1000"))
+                    .setRequestTimeout(new Duration(20, MILLISECONDS))
+                    .build();
+            assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
+                    .isInstanceOf(Exception.class);
+
+            // the reset must have closed every pooled connection to origin A, including idle ones
+            assertThat(oldPortsA).doesNotContain(remotePort(executeRequest(client, requestA, createStatusResponseHandler())));
+            assertThat(remotePort(executeRequest(client, requestB, createStatusResponseHandler()))).isEqualTo(portB1);
+            assertThat(client.getResetConnectionCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    public void testRedirectFailureResetsFailedOrigin()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig()
+                .setResetConnectionsOnFailure(true)
+                .setRequestTimeout(new Duration(2, SECONDS));
+
+        try (CloseableTestHttpServer serverB = newServer()) {
+            URI failingUriB = serverB.baseURI().resolve("/?remotePort=&sleep=1000");
+            HttpServlet redirectServlet = new HttpServlet()
+            {
+                @Override
+                protected void doGet(HttpServletRequest request, HttpServletResponse response)
+                        throws IOException
+                {
+                    response.setHeader(REMOTE_PORT_HEADER.toString(), Integer.toString(request.getRemotePort()));
+                    if (request.getRequestURI().equals("/redirect")) {
+                        response.setStatus(302);
+                        response.setHeader(LOCATION.toString(), failingUriB.toASCIIString());
+                    }
+                }
+            };
+            try (CloseableTestHttpServer serverA = newServerWithServlet(redirectServlet);
+                    JettyHttpClient client = serverA.createClient(config)) {
+                Request requestA = prepareGet().setUri(serverA.baseURI().resolve("/?remotePort=")).build();
+                Request requestB = prepareGet().setUri(serverB.baseURI().resolve("/?remotePort=")).build();
+                int portA = remotePort(executeRequest(client, requestA, createStatusResponseHandler()));
+                int portB = remotePort(executeRequest(client, requestB, createStatusResponseHandler()));
+                Request warmRequestB = fromRequest(requestB)
+                        .setUri(serverB.baseURI().resolve("/?remotePort=&sleep=100"))
+                        .build();
+                ListenableFuture<StatusResponse> warmup1 = client.executeAsync(warmRequestB, createStatusResponseHandler());
+                ListenableFuture<StatusResponse> warmup2 = client.executeAsync(warmRequestB, createStatusResponseHandler());
+                ImmutableSet<Integer> oldPortsB = ImmutableSet.of(portB, remotePort(warmup1.get()), remotePort(warmup2.get()));
+
+                Request redirectRequest = fromRequest(requestA)
+                        .setUri(serverA.baseURI().resolve("/redirect"))
+                        .setRequestTimeout(new Duration(20, MILLISECONDS))
+                        .build();
+                assertThatThrownBy(() -> executeRequest(client, redirectRequest, createStatusResponseHandler()))
+                        .isInstanceOf(Exception.class);
+
+                assertThat(remotePort(executeRequest(client, requestA, createStatusResponseHandler()))).isEqualTo(portA);
+                assertThat(oldPortsB).doesNotContain(remotePort(executeRequest(client, requestB, createStatusResponseHandler())));
+                assertThat(client.getResetConnectionCount()).isEqualTo(1);
+            }
+        }
+    }
+
+    @Test
+    public void testRedirectedResetActiveHttp2ConnectionDoesNotCascade()
+            throws Exception
+    {
+        assumeTrue(createClientConfig().isHttp2Enabled(), "HTTP/2 only");
+        HttpClientConfig config = createClientConfig()
+                .setResetConnectionsOnFailure(true)
+                .setRequestTimeout(new Duration(10, SECONDS));
+
+        try (CloseableTestHttpServer serverB = newServer()) {
+            HttpServlet redirectServlet = new HttpServlet()
+            {
+                @Override
+                protected void doGet(HttpServletRequest request, HttpServletResponse response)
+                {
+                    response.setStatus(302);
+                    response.setHeader(LOCATION.toString(), serverB.baseURI().resolve("/?" + request.getQueryString()).toASCIIString());
+                }
+            };
+            try (CloseableTestHttpServer serverA = newServerWithServlet(redirectServlet);
+                    JettyHttpClient client = serverA.createClient(config)) {
+                Request normalRequest = prepareGet()
+                        .setUri(serverB.baseURI().resolve("/?remotePort="))
+                        .build();
+                int port1 = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+
+                Request shorterRequest = fromRequest(normalRequest)
+                        .setUri(serverA.baseURI().resolve("/?remotePort=&sleep=5000"))
+                        .setRequestTimeout(new Duration(100, MILLISECONDS))
+                        .build();
+                Request longerRequest = fromRequest(shorterRequest)
+                        .setRequestTimeout(new Duration(5, SECONDS))
+                        .build();
+                Future<StatusResponse> longerFuture = executor.submit(() -> executeRequest(client, longerRequest, createStatusResponseHandler()));
+                awaitInFlight(serverB, 1);
+                Future<StatusResponse> shorterFuture = executor.submit(() -> executeRequest(client, shorterRequest, createStatusResponseHandler()));
+                awaitInFlight(serverB, 2);
+
+                assertThatThrownBy(shorterFuture::get).isInstanceOf(ExecutionException.class);
+                // The other redirected stream receives a stale failure from the old HTTP/2 transport.
+                int port2 = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+                assertThat(port2).isNotEqualTo(port1);
+                long start = System.nanoTime();
+                assertThatThrownBy(longerFuture::get).isInstanceOf(ExecutionException.class);
+                assertThat(nanosSince(start)).isLessThan(new Duration(3, SECONDS));
+                assertThat(client.getResetConnectionCount()).isEqualTo(1);
+                assertThat(remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()))).isEqualTo(port2);
+            }
+        }
+    }
+
+    @Test
+    public void testResetActiveHttp2ConnectionDoesNotCascade()
+            throws Exception
+    {
+        assumeTrue(createClientConfig().isHttp2Enabled(), "HTTP/2 only");
+        HttpClientConfig config = createClientConfig()
+                .setResetConnectionsOnFailure(true)
+                .setRequestTimeout(new Duration(10, SECONDS));
+
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            Request normalRequest = prepareGet()
+                    .setUri(server.baseURI().resolve("/?remotePort="))
+                    .build();
+            int port1 = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+
+            Request shorterRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=5000"))
+                    .setRequestTimeout(new Duration(100, MILLISECONDS))
+                    .build();
+            Request longerRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=5000"))
+                    .setRequestTimeout(new Duration(5, SECONDS))
+                    .build();
+            Future<StatusResponse> longerFuture = executor.submit(() -> executeRequest(client, longerRequest, createStatusResponseHandler()));
+            awaitInFlight(server, 1);
+            Future<StatusResponse> shorterFuture = executor.submit(() -> executeRequest(client, shorterRequest, createStatusResponseHandler()));
+            awaitInFlight(server, 2);
+
+            assertThatThrownBy(shorterFuture::get).isInstanceOf(ExecutionException.class);
+            // open a fresh connection while the stale cascade callback of the killed stream may still be pending
+            int port2 = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+            assertThat(port2).isNotEqualTo(port1);
+            long start = System.nanoTime();
+            assertThatThrownBy(longerFuture::get).isInstanceOf(ExecutionException.class);
+            assertThat(nanosSince(start)).isLessThan(new Duration(3, SECONDS));
+            assertThat(client.getResetConnectionCount()).isEqualTo(1);
+            // the stale cascade callback must not have closed the fresh connection
+            assertThat(remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()))).isEqualTo(port2);
+        }
+    }
+
+    @Test
+    public void testResetConnectionsOnFailureDisabled()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig()
+                .setRequestTimeout(new Duration(2, SECONDS));
+
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            Request failingRequest = prepareGet()
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=1000"))
+                    .setRequestTimeout(new Duration(20, MILLISECONDS))
+                    .build();
+            assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
+                    .isInstanceOf(Exception.class);
+            assertThat(client.getResetConnectionCount()).isZero();
+        }
+    }
+
+    @Test
+    public void testSecondResetInNextEpoch()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig()
+                .setResetConnectionsOnFailure(true)
+                .setRequestTimeout(new Duration(10, SECONDS));
+
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            Request normalRequest = prepareGet()
+                    .setUri(server.baseURI().resolve("/?remotePort="))
+                    .build();
+            Request warmRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=100"))
+                    .build();
+            Request failingRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=1000"))
+                    .setRequestTimeout(new Duration(20, MILLISECONDS))
+                    .build();
+
+            // first epoch: a concurrent warm-up pair keeps an idle connection alive for the reset to close
+            ListenableFuture<StatusResponse> warmup1 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ListenableFuture<StatusResponse> warmup2 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ImmutableSet<Integer> epoch0Ports = ImmutableSet.of(remotePort(warmup1.get()), remotePort(warmup2.get()));
+            assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
+                    .isInstanceOf(Exception.class);
+            assertThat(client.getResetConnectionCount()).isEqualTo(1);
+            int portAfterFirst = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+            assertThat(epoch0Ports).doesNotContain(portAfterFirst);
+
+            // second epoch: the guard must exit the reset state and allow another reset
+            ListenableFuture<StatusResponse> warmup3 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ListenableFuture<StatusResponse> warmup4 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ImmutableSet<Integer> epoch2Ports = ImmutableSet.of(remotePort(warmup3.get()), remotePort(warmup4.get()));
+            assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
+                    .isInstanceOf(Exception.class);
+            int portAfterSecond = remotePort(executeRequest(client, normalRequest, createStatusResponseHandler()));
+            assertThat(epoch2Ports).doesNotContain(portAfterSecond);
+            assertThat(client.getResetConnectionCount()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    public void testIoExceptionTriggersReset()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig().setResetConnectionsOnFailure(true);
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            Request normalRequest = prepareGet()
+                    .setUri(server.baseURI().resolve("/?remotePort="))
+                    .build();
+            Request warmRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&sleep=100"))
+                    .build();
+
+            // a concurrent warm-up pair keeps an idle connection alive for the reset to close
+            ListenableFuture<StatusResponse> warmup1 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ListenableFuture<StatusResponse> warmup2 = client.executeAsync(warmRequest, createStatusResponseHandler());
+            ImmutableSet<Integer> oldPorts = ImmutableSet.of(remotePort(warmup1.get()), remotePort(warmup2.get()));
+
+            // Abrupt server-side response termination surfaces as a transport IOException while reading the body.
+            // Using executeRequest covers both the synchronous stream and asynchronous response listener paths.
+            Request failingRequest = fromRequest(normalRequest)
+                    .setUri(server.baseURI().resolve("/?remotePort=&incomplete=true"))
+                    .build();
+            assertThatThrownBy(() -> executeRequest(client, failingRequest, new ReadBodyResponseHandler()))
+                    .isInstanceOf(IOException.class);
+
+            assertThat(client.getResetConnectionCount()).isEqualTo(1);
+            assertThat(oldPorts).doesNotContain(remotePort(executeRequest(client, normalRequest, createStatusResponseHandler())));
+        }
+    }
+
+    @Test
+    public void testResponseErrorsDoNotResetConnections()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig().setResetConnectionsOnFailure(true);
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            Request request = prepareGet().setUri(server.baseURI().resolve("/")).build();
+            server.servlet().setResponseStatusCode(500);
+            assertThat(executeRequest(client, request, createStatusResponseHandler()).getStatusCode()).isEqualTo(500);
+            server.servlet().setResponseStatusCode(503);
+            assertThat(executeRequest(client, request, createStatusResponseHandler()).getStatusCode()).isEqualTo(503);
+            assertThat(client.getResetConnectionCount()).isZero();
+
+            ResponseHandler<String, RuntimeException> throwingHandler = new ResponseHandler<>()
+            {
+                @Override
+                public String handle(Request request, Response response)
+                {
+                    throw new RuntimeException("handler failure");
+                }
+
+                @Override
+                public String handleException(Request request, Exception exception)
+                {
+                    throwIfUnchecked(exception);
+                    throw new RuntimeException(exception);
+                }
+            };
+            assertThatThrownBy(() -> executeRequest(client, request, throwingHandler))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessage("handler failure");
+            assertThat(client.getResetConnectionCount()).isZero();
+        }
+    }
+
+    @Test
+    public void testResponseBufferLimitDoesNotResetConnections()
+            throws Exception
+    {
+        HttpClientConfig config = createClientConfig().setResetConnectionsOnFailure(true);
+        try (CloseableTestHttpServer server = newServer();
+                JettyHttpClient client = server.createClient(config)) {
+            String text = "Hello world!".repeat(256);
+            server.servlet().setResponseBody(text);
+            Request request = prepareGet()
+                    .setUri(server.baseURI().resolve("/"))
+                    .setMaxResponseContentLength(DataSize.of(text.length() - 1, BYTE))
+                    .build();
+            assertThatThrownBy(() -> executeRequest(client, request, createStringResponseHandler()))
+                    .isInstanceOf(Exception.class);
+            assertThat(client.getResetConnectionCount()).isZero();
+        }
+    }
+
+    @Test
+    public void testCancellationDoesNotResetConnections()
+            throws Exception
+    {
+        CountDownLatch requestStarted = new CountDownLatch(1);
+        CountDownLatch requestCanComplete = new CountDownLatch(1);
+        HttpServlet servlet = new HttpServlet()
+        {
+            @Override
+            protected void doGet(HttpServletRequest request, HttpServletResponse response)
+                    throws ServletException, IOException
+            {
+                try {
+                    requestStarted.countDown();
+                    requestCanComplete.await(10, SECONDS);
+                    response.getWriter().write("everything is fine");
+                }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new ServletException(e);
+                }
+            }
+        };
+        HttpClientConfig config = createClientConfig().setResetConnectionsOnFailure(true);
+        try (TestingHttpServer server = new TestingHttpServer(keystore, servlet);
+                JettyHttpClient client = new JettyHttpClient(config)) {
+            Request request = prepareGet().setUri(server.baseURI().resolve("/")).build();
+            ListenableFuture<StringResponse> future = client.executeAsync(request, createStringResponseHandler());
+            try {
+                assertThat(requestStarted.await(10, SECONDS)).isTrue();
+                future.cancel(true);
+                // let any incorrectly triggered failure callback land before asserting
+                long deadline = System.nanoTime() + SECONDS.toNanos(1);
+                while (System.nanoTime() < deadline) {
+                    assertThat(client.getResetConnectionCount()).isZero();
+                    Thread.sleep(20);
+                }
+                assertThat(client.getResetConnectionCount()).isZero();
+            }
+            finally {
+                requestCanComplete.countDown();
+            }
+        }
+    }
+
+    private static int remotePort(StatusResponse response)
+    {
+        assertThat(response.getHeader(REMOTE_PORT_HEADER)).isPresent();
+        return Integer.parseInt(response.getHeader(REMOTE_PORT_HEADER).orElseThrow());
+    }
+
+    private static void awaitInFlight(CloseableTestHttpServer server, int count)
+            throws InterruptedException
+    {
+        Instant deadline = Instant.now().plusSeconds(5);
+        while (server.servlet().getInFlight() < count && Instant.now().isBefore(deadline)) {
+            Thread.sleep(5);
+        }
+        assertThat(server.servlet().getInFlight()).isGreaterThanOrEqualTo(count);
     }
 
     @Test
