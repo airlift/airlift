@@ -36,8 +36,14 @@ public final class AddressToHostname
 
             // v6 addresses contain `:` which isn't legal, also v6 can
             // start with a `:` so we prefix with an `x`
-            case Inet6Address inet6Address -> 'x' + stripScopeId(InetAddresses.toAddrString(inet6Address))
-                    .replace(':', '-');
+            case Inet6Address inet6Address -> {
+                String address = stripScopeId(InetAddresses.toAddrString(inet6Address));
+                if (address.endsWith("::")) {
+                    // Avoid a trailing hyphen in the encoded DNS label.
+                    address += "0";
+                }
+                yield 'x' + address.replace(':', '-');
+            }
 
             default -> InetAddresses.toAddrString(inetAddress);
         };
