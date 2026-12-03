@@ -127,7 +127,9 @@ class JettyResponseListener<T, E extends Exception>
         }
         Response response = result.getResponse();
         Throwable requestFailure = result.getRequestFailure();
-        if (response == null) {
+        // Jetty resolves a request whose negotiated version has no transport to an
+        // empty response placeholder; the request failure is the real outcome there
+        if (response == null || response.getVersion() == null) {
             if (requestFailure == null) {
                 // Settle the future so the caller is not left blocking on a violated invariant.
                 future.failed(new IllegalStateException("Result has neither response nor failure: " + result), result.getRequest());

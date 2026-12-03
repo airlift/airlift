@@ -1422,6 +1422,24 @@ public abstract class AbstractHttpClientTest
 
     @Test
     @Timeout(30)
+    public void testUnsupportedProtocolVersionFailsTheFuture()
+    {
+        // Jetty resolves a request whose negotiated version has no transport to an
+        // empty response placeholder; the future must fail with the request failure
+        // instead of hanging on the version-less response
+        HttpClientConfig config = createClientConfig().setHttp2Enabled(false);
+        try (JettyHttpClient client = new JettyHttpClient("unsupported-version", config)) {
+            Request request = prepareGet()
+                    .setUri(URI.create("http://127.0.0.1:1/"))
+                    .setVersion(HttpVersion.HTTP_2)
+                    .build();
+            HttpResponseFuture<StatusResponse> future = client.executeAsync(request, createStatusResponseHandler());
+            assertThatThrownBy(() -> future.get(5, SECONDS)).isInstanceOf(ExecutionException.class);
+        }
+    }
+
+    @Test
+    @Timeout(30)
     public void testSharedConnectionStaysUsableAfterEarlyResponse()
             throws Exception
     {
