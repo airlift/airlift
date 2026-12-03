@@ -629,9 +629,12 @@ public abstract class AbstractHttpClientTest
                         .build();
 
                 // Two overlapping requests leave an idle pooled connection to A besides the one that will fail.
-                // HTTP/2 multiplexes both on a single connection.
-                Future<StatusResponse> warmup1 = executeRequestInBackground(client, slowRequestA);
-                Future<StatusResponse> warmup2 = executeRequestInBackground(client, slowRequestA);
+                // HTTP/2 multiplexes both on a single connection. The requests barrier on the server,
+                // so they overlap even when the submitting thread is slow.
+                Request warmupA = remotePortRequest(serverA, "remotePort=&barrier=2");
+                Future<StatusResponse> warmup1 = executeRequestInBackground(client, warmupA);
+                Future<StatusResponse> warmup2 = executeRequestInBackground(client, warmupA);
+                servletA.awaitHeldRequests(2);
                 int portA1 = remotePort(warmup1.get());
                 int portA2 = remotePort(warmup2.get());
                 if (!config.isHttp2Enabled()) {
@@ -828,13 +831,17 @@ public abstract class AbstractHttpClientTest
                 throws IOException
         {
             boolean hold = request.getParameter("hold") != null;
-            if (hold) {
+            Integer barrier = request.getParameter("barrier") == null ? null : Integer.valueOf(request.getParameter("barrier"));
+            if (hold || barrier != null) {
                 held.incrementAndGet();
             }
             String delay = request.getParameter("delay");
             long waitUntil = System.nanoTime() + MILLISECONDS.toNanos(delay == null ? 0 : Long.parseLong(delay));
             long holdUntil = System.nanoTime() + SECONDS.toNanos(30);
-            while (System.nanoTime() < waitUntil || (hold && System.nanoTime() < holdUntil)) {
+            boolean waitBarrier = barrier != null;
+            while (barrier == null && System.nanoTime() < waitUntil
+                    || (!waitBarrier && hold && System.nanoTime() < holdUntil)
+                    || (waitBarrier && held.get() < barrier && System.nanoTime() < holdUntil)) {
                 if (awaitUninterruptibly(release, 10, MILLISECONDS)) {
                     break;
                 }

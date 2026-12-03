@@ -15,11 +15,6 @@ public final class ConnectionPoolAccessor
         return pool.getActiveConnections();
     }
 
-    public static Collection<Connection> getIdleConnections(AbstractConnectionPool pool)
-    {
-        return pool.getIdleConnections();
-    }
-
     public static Collection<Connection> getAllConnections(AbstractConnectionPool pool)
     {
         Pool<Connection> entries = pool.getBean(Pool.class);
@@ -27,6 +22,7 @@ public final class ConnectionPoolAccessor
             return List.of();
         }
         return entries.stream()
+                .filter(entry -> !entry.isReserved())
                 .map(Pool.Entry::getPooled)
                 .collect(Collectors.toList());
     }
