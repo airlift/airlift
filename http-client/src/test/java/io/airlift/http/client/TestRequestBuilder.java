@@ -39,7 +39,9 @@ public class TestRequestBuilder
         assertThat(request.getUri()).isEqualTo(URI.create("http://example.com"));
         assertThat(request.getHeaders()).isEqualTo(ImmutableListMultimap.of(
                 HeaderName.of("newheader"), "withvalue",
-                HeaderName.of("anotherheader"), "anothervalue"));
+                HeaderName.of("anotherheader"), "anothervalue",
+                HeaderName.of("credentialheader"), "secret"));
+        assertThat(request.getCredentialHeaders()).containsExactly(HeaderName.of("credentialheader"));
         assertThat(request.isFollowRedirects()).isFalse();
     }
 
@@ -64,6 +66,7 @@ public class TestRequestBuilder
                 .setUri(URI.create("http://example.com"))
                 .addHeader(HeaderName.of("newheader"), "withvalue")
                 .addHeader(HeaderName.of("anotherheader"), "anothervalue")
+                .setCredentialHeader(HeaderName.of("credentialheader"), "secret")
                 .setBodyGenerator(NULL_BODY_GENERATOR)
                 .setFollowRedirects(false)
                 .build();
