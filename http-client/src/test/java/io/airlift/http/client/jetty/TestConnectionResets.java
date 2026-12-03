@@ -4,12 +4,17 @@ import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.Request;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.nio.channels.ClosedByInterruptException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -130,6 +135,21 @@ public class TestConnectionResets
         }))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(resets.reset(failed, () -> 1)).isEqualTo(-1);
+    }
+
+    @Test
+    public void testLocalInterruptionIsNotATransportFailure()
+    {
+        Request failed = request("http://example.com/");
+
+        // an interrupted blocking channel read or write is a local failure, not a failure of the server
+        assertThat(JettyHttpClient.isTransportFailure(failed, new ClosedByInterruptException())).isFalse();
+        // the exact class only: a SocketTimeoutException extends InterruptedIOException, but is a transport failure
+        assertThat(JettyHttpClient.isTransportFailure(failed, new InterruptedIOException())).isFalse();
+        assertThat(JettyHttpClient.isTransportFailure(failed, new SocketTimeoutException())).isTrue();
+        assertThat(JettyHttpClient.isTransportFailure(failed, new IOException())).isTrue();
+        assertThat(JettyHttpClient.isTransportFailure(failed, new TimeoutException())).isTrue();
+        assertThat(JettyHttpClient.isTransportFailure(failed, new IllegalStateException())).isFalse();
     }
 
     private static Request request(String uri)

@@ -673,18 +673,27 @@ public abstract class AbstractHttpClientTest
     {
         HttpClientConfig config = createClientConfig()
                 .setResetConnectionsOnFailure(true)
-                .setMaxConnectionsPerServer(5);
+                .setMaxConnectionsPerServer(10);
         DelayedResponseServlet servlet = new DelayedResponseServlet();
         try (CloseableTestHttpServer server = newServerWithServlet(servlet);
                 JettyHttpClient client = server.createClient(proxyConfig(config))) {
+            // all five requests are held on their own connections before any failure fires,
+            // so they share one reset generation. The controlled failure is the timeout of a
+            // sixth request on its own connection, submitted only after all five arrived:
+            // the reset closes the held connections and the five collateral failures, whose
+            // stamps are stale by then, cannot start a second reset
             List<Future<StatusResponse>> futures = new ArrayList<>();
             try {
-                // all five requests are held on their own connections before any timeout fires,
-                // so the five failures share one reset generation and coalesce into one reset
                 for (int i = 1; i <= 5; i++) {
-                    futures.add(executeRequestInBackground(client, heldRequest(server, new Duration(1000 + 200 * i, MILLISECONDS))));
+                    futures.add(executeRequestInBackground(client, heldRequest(server, new Duration(30, SECONDS))));
                 }
                 servlet.awaitHeldRequests(5);
+
+                Request failingRequest = fromRequest(remotePortRequest(server, "delay=5000"))
+                        .setRequestTimeout(new Duration(200, MILLISECONDS))
+                        .build();
+                assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
+                        .hasRootCauseInstanceOf(TimeoutException.class);
 
                 for (Future<StatusResponse> future : futures) {
                     assertThatThrownBy(future::get).isInstanceOf(ExecutionException.class);
@@ -1399,11 +1408,15 @@ public abstract class AbstractHttpClientTest
     {
         // The server commits a final response without reading the upload body and
         // tears down the exchange. The already-received response must still reach
-        // the caller even though the upload could not finish.
-        try (CloseableTestHttpServer server = newServerWithServlet(new EarlyResponseServlet())) {
+        // the caller even though the upload could not finish, and the aborted upload
+        // must not reset the connections of the origin the response came from.
+        HttpClientConfig config = createClientConfig().setResetConnectionsOnFailure(true);
+        try (CloseableTestHttpServer server = newServerWithServlet(new EarlyResponseServlet());
+                JettyHttpClient client = server.createClient(proxyConfig(config))) {
             Request request = rejectingUploadRequest(server);
-            StatusResponse response = executeRequest(server, request, createStatusResponseHandler());
+            StatusResponse response = executeRequest(client, request, createStatusResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(503);
+            assertThat(client.getResetCount()).isEqualTo(0);
         }
     }
 

@@ -108,6 +108,7 @@ import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.SelectableChannel;
 import java.nio.file.Path;
@@ -1121,6 +1122,7 @@ public class JettyHttpClient
             if (cause instanceof ResponseTooLargeException
                     || cause.getClass() == InterruptedIOException.class
                     || cause instanceof InterruptedException
+                    || cause instanceof ClosedByInterruptException
                     || cause instanceof CancellationException
                     || cause instanceof RequestCancelledException
                     || cause instanceof RejectedExecutionException
