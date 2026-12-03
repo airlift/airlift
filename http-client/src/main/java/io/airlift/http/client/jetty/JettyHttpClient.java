@@ -51,6 +51,7 @@ import org.eclipse.jetty.client.BasicAuthentication.BasicResult;
 import org.eclipse.jetty.client.ByteBufferRequestContent;
 import org.eclipse.jetty.client.BytesRequestContent;
 import org.eclipse.jetty.client.Connection;
+import org.eclipse.jetty.client.ConnectionPoolAccessor;
 import org.eclipse.jetty.client.ContentDecoder;
 import org.eclipse.jetty.client.Destination;
 import org.eclipse.jetty.client.HttpClient;
@@ -153,7 +154,6 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.jetty.client.ConnectionPoolAccessor.getActiveConnections;
-import static org.eclipse.jetty.client.ConnectionPoolAccessor.getIdleConnections;
 import static org.eclipse.jetty.client.HttpClient.normalizePort;
 import static org.eclipse.jetty.http.HttpHeader.PROXY_AUTHORIZATION;
 
@@ -1147,8 +1147,7 @@ public class JettyHttpClient
                     || !(httpDestination.getConnectionPool() instanceof AbstractConnectionPool pool)) {
                 continue;
             }
-            connections.addAll(getIdleConnections(pool));
-            connections.addAll(getActiveConnections(pool));
+            connections.addAll(ConnectionPoolAccessor.getAllConnections(pool));
             connections.removeIf(connection -> connection == null || connection.isClosed());
 
             // The connections are closed before they are removed. Jetty sends the queued requests when

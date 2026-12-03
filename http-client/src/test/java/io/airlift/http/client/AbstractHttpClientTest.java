@@ -669,16 +669,19 @@ public abstract class AbstractHttpClientTest
             throws Exception
     {
         HttpClientConfig config = createClientConfig()
-                .setResetConnectionsOnFailure(true);
+                .setResetConnectionsOnFailure(true)
+                .setMaxConnectionsPerServer(5);
         DelayedResponseServlet servlet = new DelayedResponseServlet();
         try (CloseableTestHttpServer server = newServerWithServlet(servlet);
                 JettyHttpClient client = server.createClient(proxyConfig(config))) {
             List<Future<StatusResponse>> futures = new ArrayList<>();
             try {
-                // staggered timeouts: the first failure closes the connections the other requests are using
+                // all five requests are held on their own connections before any timeout fires,
+                // so the five failures share one reset generation and coalesce into one reset
                 for (int i = 1; i <= 5; i++) {
-                    futures.add(executeRequestInBackground(client, heldRequest(server, new Duration(200 * i, MILLISECONDS))));
+                    futures.add(executeRequestInBackground(client, heldRequest(server, new Duration(1000 + 200 * i, MILLISECONDS))));
                 }
+                servlet.awaitHeldRequests(5);
 
                 for (Future<StatusResponse> future : futures) {
                     assertThatThrownBy(future::get).isInstanceOf(ExecutionException.class);

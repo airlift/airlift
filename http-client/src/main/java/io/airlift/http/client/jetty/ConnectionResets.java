@@ -19,6 +19,10 @@ import static java.util.Objects.requireNonNull;
  * was not sent on a connection, was sent while a reset was running, or a reset of its origin ran since it
  * was sent: such a request may have failed because of that reset, and the connections opened since then are
  * not related to its failure.
+ * <p>
+ * States are kept in a bounded cache of up to 10,000 origins. If an origin is evicted while its reset is
+ * running, a concurrent failure for that origin may trigger one additional reset; because all stamps come
+ * from a single monotonic counter, stale failures cannot cause repeated resets once the cache settles.
  */
 final class ConnectionResets
 {
