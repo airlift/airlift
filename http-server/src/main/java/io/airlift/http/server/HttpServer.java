@@ -166,8 +166,7 @@ public class HttpServer
         threadPool.setDetailedDump(true);
         if (serverFeatures.contains(VIRTUAL_THREADS)) {
             VirtualThreadPool virtualExecutor = new VirtualThreadPool();
-            // No limit, since handlers blocked writing to an HTTP/2 connection can hold every slot their write completion needs
-            // TODO: limit to http-server.threads.max once https://github.com/jetty/jetty.project/issues/16015 is fixed
+            // No limit, since handlers blocked reading or writing an HTTP/2 connection can hold every slot that connection needs to make progress
             virtualExecutor.setMaxConcurrentTasks(0);
             virtualExecutor.setName(name + "-worker#v");
             virtualExecutor.setDetailedDump(true);
