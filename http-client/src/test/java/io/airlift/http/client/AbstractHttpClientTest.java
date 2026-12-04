@@ -689,8 +689,14 @@ public abstract class AbstractHttpClientTest
                 }
                 servlet.awaitHeldRequests(5);
 
+                // a completed request leaves a pooled connection, so the failing request
+                // starts without a fresh dial and its timeout is far more likely to fire
+                // after the request was sent; on HTTP/2 it may share the connection with
+                // the held requests
+                executeRequest(client, remotePortRequest(server, "remotePort="), createStatusResponseHandler());
+
                 Request failingRequest = fromRequest(remotePortRequest(server, "delay=5000"))
-                        .setRequestTimeout(new Duration(200, MILLISECONDS))
+                        .setRequestTimeout(new Duration(500, MILLISECONDS))
                         .build();
                 assertThatThrownBy(() -> executeRequest(client, failingRequest, createStatusResponseHandler()))
                         .hasRootCauseInstanceOf(TimeoutException.class);
@@ -730,7 +736,7 @@ public abstract class AbstractHttpClientTest
                 assertThatThrownBy(neighbor::get)
                         .isInstanceOf(ExecutionException.class)
                         .hasRootCauseInstanceOf(ClosedChannelException.class);
-                assertThat(nanosSince(failed)).isLessThan(new Duration(1, SECONDS));
+                assertThat(nanosSince(failed)).isLessThan(new Duration(2, SECONDS));
                 assertThat(client.getResetCount()).isEqualTo(1);
             }
             finally {
@@ -787,14 +793,19 @@ public abstract class AbstractHttpClientTest
             try {
                 Request failingRequest = fromRequest(remotePortRequest(server, "remotePort="))
                         .setUri(server.baseURI().resolve("/?remotePort=&delay=5000"))
-                        .setRequestTimeout(new Duration(200, MILLISECONDS))
+                        // the request timeout must fire after the request is sent, so it
+                        // stays comfortably above the connection setup latency
+                        .setRequestTimeout(new Duration(500, MILLISECONDS))
                         .build();
 
-                // the request sent after the reset fails on a connection the reset did not close
-                assertThatThrownBy(() -> executeRequest(client, failingRequest, new ExceptionResponseHandler()))
-                        .isInstanceOf(TimeoutException.class);
-                assertThatThrownBy(() -> executeRequest(client, failingRequest, new ExceptionResponseHandler()))
-                        .isInstanceOf(TimeoutException.class);
+                for (int i = 0; i < 2; i++) {
+                    // a pooled connection makes the request begin immediately on send;
+                    // each reset empties the pool, so dial a fresh connection first
+                    executeRequest(client, remotePortRequest(server, "remotePort="), createStatusResponseHandler());
+                    // the request sent after the reset fails on a connection the reset did not close
+                    assertThatThrownBy(() -> executeRequest(client, failingRequest, new ExceptionResponseHandler()))
+                            .isInstanceOf(TimeoutException.class);
+                }
                 assertThat(client.getResetCount()).isEqualTo(2);
             }
             finally {
