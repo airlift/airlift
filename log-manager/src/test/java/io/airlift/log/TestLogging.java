@@ -24,6 +24,10 @@ import org.junit.jupiter.api.parallel.Execution;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 
 import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
@@ -78,6 +82,35 @@ public class TestLogging
 
         assertThat(new File(tempDir, "temp1.log")).exists();
         assertThat(new File(tempDir, "temp2.log")).exists();
+
+        // Logging is a process-wide singleton, so only the first configuration in this JVM applies
+        List<String> warnings = new ArrayList<>();
+        Handler warningCollector = new Handler()
+        {
+            @Override
+            public void publish(LogRecord record)
+            {
+                warnings.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Logger loggingLogger = java.util.logging.Logger.getLogger(Logging.class.getName());
+        loggingLogger.addHandler(warningCollector);
+        try {
+            logging.configure(new LoggingConfiguration().setLogPath(configuration.getLogPath()));
+            assertThat(warnings).isEmpty();
+
+            logging.configure(new LoggingConfiguration().setLogPath(new File(tempDir, "other.log").getPath()));
+            assertThat(warnings).containsExactly("Logging already configured; ignoring new configuration.");
+        }
+        finally {
+            loggingLogger.removeHandler(warningCollector);
+        }
     }
 
     @Test

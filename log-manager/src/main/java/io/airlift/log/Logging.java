@@ -76,7 +76,7 @@ public class Logging
     private OutputStreamHandler consoleHandler;
 
     @GuardedBy("this")
-    private boolean configured;
+    private AppliedConfiguration appliedConfiguration;
 
     @GuardedBy("this")
     private Map<String, String> logAnnotations = Map.of();
@@ -268,11 +268,15 @@ public class Logging
 
     public synchronized void configure(LoggingConfiguration config)
     {
-        if (configured) {
-            log.warn("Logging already configured; ignoring new configuration.");
+        AppliedConfiguration configuration = new AppliedConfiguration(config);
+        if (appliedConfiguration != null) {
+            // Several bootstraps in one process configure logging with the same properties
+            if (!configuration.equals(appliedConfiguration)) {
+                log.warn("Logging already configured; ignoring new configuration.");
+            }
             return;
         }
-        configured = true;
+        appliedConfiguration = configuration;
 
         List<LogMBeanExport> mBeanExportCollector = new ArrayList<>();
 
@@ -337,6 +341,31 @@ public class Logging
             requireNonNull(object, "object is null");
             requireNonNull(type, "type is null");
             requireNonNull(name, "name is null");
+        }
+    }
+
+    private record AppliedConfiguration(
+            boolean consoleEnabled,
+            String logPath,
+            DataSize maxSize,
+            DataSize maxTotalSize,
+            CompressionType compression,
+            String levelsFile,
+            String logAnnotationFile,
+            Format format,
+            Format consoleFormat)
+    {
+        AppliedConfiguration(LoggingConfiguration config)
+        {
+            this(config.isConsoleEnabled(),
+                    config.getLogPath(),
+                    config.getMaxSize(),
+                    config.getMaxTotalSize(),
+                    config.getCompression(),
+                    config.getLevelsFile(),
+                    config.getLogAnnotationFile(),
+                    config.getFormat(),
+                    config.getConsoleFormat());
         }
     }
 }
