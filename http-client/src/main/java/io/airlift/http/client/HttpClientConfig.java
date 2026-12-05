@@ -115,6 +115,7 @@ public class HttpClientConfig
     private int timeoutConcurrency = 1;
 
     private boolean http2Enabled;
+    private boolean resetConnectionsOnFailure;
     private DataSize http2InitialSessionReceiveWindowSize = DataSize.of(16, MEGABYTE);
     private DataSize http2InitialStreamReceiveWindowSize = DataSize.of(16, MEGABYTE);
     private DataSize http2InputBufferSize = DataSize.of(8, KILOBYTE);
@@ -156,6 +157,19 @@ public class HttpClientConfig
     public HttpClientConfig setHttp2Enabled(boolean http2Enabled)
     {
         this.http2Enabled = http2Enabled;
+        return this;
+    }
+
+    public boolean isResetConnectionsOnFailure()
+    {
+        return resetConnectionsOnFailure;
+    }
+
+    @Config("http-client.reset-connections-on-failure")
+    @ConfigDescription("Close the pooled connections to a server after a request to it fails with a transport error, so the next request resolves the server address again")
+    public HttpClientConfig setResetConnectionsOnFailure(boolean resetConnectionsOnFailure)
+    {
+        this.resetConnectionsOnFailure = resetConnectionsOnFailure;
         return this;
     }
 
