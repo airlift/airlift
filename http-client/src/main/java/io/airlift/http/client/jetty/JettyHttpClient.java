@@ -101,6 +101,7 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.SelectableChannel;
@@ -154,6 +155,7 @@ public class JettyHttpClient
     static final AttributeKey<Boolean> EXCEPTION_ESCAPED = AttributeKey.booleanKey("exception.escaped");
 
     private static final String STATS_KEY = "airlift_stats";
+    private static final String CREDENTIAL_HEADERS_KEY = "airlift_credential_headers";
 
     private static final AtomicLong NAME_COUNTER = new AtomicLong();
 
@@ -293,7 +295,14 @@ public class JettyHttpClient
         connector.setSelectors(config.getSelectorCount());
         connector.setSslContextFactory(sslContextFactory);
 
-        httpClient = new HttpClient(getClientTransport(connector, config));
+        httpClient = new HttpClient(getClientTransport(connector, config))
+        {
+            @Override
+            protected org.eclipse.jetty.client.Request copyRequest(org.eclipse.jetty.client.Request oldRequest, URI newUri)
+            {
+                return dropCrossOriginCredentialHeaders(oldRequest, super.copyRequest(oldRequest, newUri));
+            }
+        };
         httpClient.setName("http-client-" + name);
 
         // request and response buffer size
@@ -1122,6 +1131,9 @@ public class JettyHttpClient
         }
 
         jettyRequest.followRedirects(finalRequest.isFollowRedirects());
+        if (!finalRequest.getCredentialHeaders().isEmpty()) {
+            jettyRequest.attribute(CREDENTIAL_HEADERS_KEY, new CredentialHeaders(finalRequest.getCredentialHeaders()));
+        }
 
         // timeouts
         jettyRequest.timeout(finalRequest.getRequestTimeout().orElse(requestTimeout).toMillis(), MILLISECONDS);
@@ -1157,6 +1169,29 @@ public class JettyHttpClient
     }
 
     private record RequestContext(HttpRequest request, RequestInfo info, RequestSizeListener sizeListener, long timestamp) {}
+
+    // Jetty copies most headers to a redirect, but no request attributes, so each redirect gets the credential header names from the request it replaces
+    private static org.eclipse.jetty.client.Request dropCrossOriginCredentialHeaders(org.eclipse.jetty.client.Request oldRequest, org.eclipse.jetty.client.Request newRequest)
+    {
+        if (!(oldRequest.getAttributes().get(CREDENTIAL_HEADERS_KEY) instanceof CredentialHeaders credentialHeaders)) {
+            return newRequest;
+        }
+        newRequest.attribute(CREDENTIAL_HEADERS_KEY, credentialHeaders);
+        if (isSameOrigin(oldRequest, newRequest)) {
+            return newRequest;
+        }
+        return newRequest.headers(headers -> credentialHeaders.names().forEach(name -> headers.remove(name.toString())));
+    }
+
+    private static boolean isSameOrigin(org.eclipse.jetty.client.Request first, org.eclipse.jetty.client.Request second)
+    {
+        // Jetty normalizes request ports, replacing an absent port with the scheme's default
+        return first.getScheme().equalsIgnoreCase(second.getScheme()) &&
+                first.getHost().equalsIgnoreCase(second.getHost()) &&
+                first.getPort() == second.getPort();
+    }
+
+    private record CredentialHeaders(Set<HeaderName> names) {}
 
     private boolean shouldBeDiagnosed(Result result)
     {

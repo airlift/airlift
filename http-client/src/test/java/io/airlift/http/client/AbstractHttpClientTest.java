@@ -71,6 +71,7 @@ import static io.airlift.http.client.HeaderNames.CONTENT_LENGTH;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.HeaderNames.LOCATION;
 import static io.airlift.http.client.HeaderNames.USER_AGENT;
+import static io.airlift.http.client.HttpUriBuilder.uriBuilderFrom;
 import static io.airlift.http.client.Request.Builder.fromRequest;
 import static io.airlift.http.client.Request.Builder.prepareDelete;
 import static io.airlift.http.client.Request.Builder.prepareGet;
@@ -102,6 +103,7 @@ public abstract class AbstractHttpClientTest
     private static final HeaderName DUPE_HEADER = HeaderName.of("dupe");
     private static final HeaderName X_CUSTOM_FILTER_HEADER = HeaderName.of("x-custom-filter");
     private static final HeaderName X_TEST_HEADER = HeaderName.of("X-Test");
+    private static final HeaderName X_API_KEY = HeaderName.of("X-Api-Key");
     private static final HeaderName REMOTE_PORT_HEADER = HeaderName.of("RemotePort");
 
     private static final int DEFAULT_MIN_GZIP_SIZE = 32; // org.eclipse.jetty.compression.gzip.GzipCompression.DEFAULT_MIN_GZIP_SIZE
@@ -717,6 +719,81 @@ public abstract class AbstractHttpClientTest
             assertThat(response.getHeader(LOCATION)).hasValue("/redirect");
             assertThat(server.servlet().getRequestUri()).isEqualTo(request.getUri());
         }
+    }
+
+    @Test
+    public void testCredentialHeadersFollowSameOriginRedirectsOnly()
+            throws Exception
+    {
+        try (CloseableTestHttpServer server = newServer(); CloseableTestHttpServer otherServer = newServer()) {
+            URI sameOriginTarget = server.baseURI().resolve("/same-origin");
+            URI crossOriginTarget = otherServer.baseURI().resolve("/cross-origin");
+
+            executeRedirectingRequest(server, redirectingUri(server.baseURI(), sameOriginTarget));
+            assertThat(server.servlet().getRequestUri()).isEqualTo(sameOriginTarget);
+            assertThat(server.servlet().getRequestHeaders(X_API_KEY)).containsExactly("secret");
+            assertThat(server.servlet().getRequestHeaders(X_TEST_HEADER)).containsExactly("visible");
+
+            executeRedirectingRequest(server, redirectingUri(server.baseURI(), crossOriginTarget));
+            assertThat(otherServer.servlet().getRequestUri()).isEqualTo(crossOriginTarget);
+            assertThat(otherServer.servlet().getRequestHeaders(X_API_KEY)).isEmpty();
+            assertThat(otherServer.servlet().getRequestHeaders(X_TEST_HEADER)).containsExactly("visible");
+
+            // the header is marked as a credential on every hop, not only the first one
+            URI chainTarget = otherServer.baseURI().resolve("/cross-origin-chain-target");
+            URI sameOriginHop = redirectingUri(server.baseURI().resolve("/same-origin-hop"), chainTarget);
+            executeRedirectingRequest(server, redirectingUri(server.baseURI(), sameOriginHop));
+            assertThat(server.servlet().getRequestUri()).isEqualTo(sameOriginHop);
+            assertThat(server.servlet().getRequestHeaders(X_API_KEY)).containsExactly("secret");
+            assertThat(otherServer.servlet().getRequestUri()).isEqualTo(chainTarget);
+            assertThat(otherServer.servlet().getRequestHeaders(X_API_KEY)).isEmpty();
+
+            // once dropped, the header is not restored by redirecting back to the original origin
+            URI crossOriginHop = redirectingUri(otherServer.baseURI().resolve("/cross-origin-hop"), sameOriginTarget);
+            executeRedirectingRequest(server, redirectingUri(server.baseURI(), crossOriginHop));
+            assertThat(otherServer.servlet().getRequestUri()).isEqualTo(crossOriginHop);
+            assertThat(otherServer.servlet().getRequestHeaders(X_API_KEY)).isEmpty();
+            assertThat(server.servlet().getRequestUri()).isEqualTo(sameOriginTarget);
+            assertThat(server.servlet().getRequestHeaders(X_API_KEY)).isEmpty();
+        }
+    }
+
+    @Test
+    public void testCredentialHeadersAreNotSentToAnotherHostOnTheSamePort()
+            throws Exception
+    {
+        // plain HTTP, because the HTTPS test certificate is not valid for the other host name
+        EchoServlet servlet = new EchoServlet();
+        try (CloseableTestHttpServer server = new CloseableTestHttpServer("http", new TestingHttpServer(Optional.empty(), servlet), HashMultiset.create(), servlet)) {
+            URI otherHostTarget = uriBuilderFrom(server.baseURI())
+                    .host("localhost")
+                    .replacePath("/other-host")
+                    .build();
+
+            executeRedirectingRequest(server, redirectingUri(server.baseURI(), otherHostTarget));
+            assertThat(servlet.getRequestUri().getPath()).isEqualTo("/other-host");
+            assertThat(servlet.getRequestHeaders(X_API_KEY)).isEmpty();
+            assertThat(servlet.getRequestHeaders(X_TEST_HEADER)).containsExactly("visible");
+        }
+    }
+
+    private void executeRedirectingRequest(CloseableTestHttpServer server, URI uri)
+            throws Exception
+    {
+        Request request = prepareGet()
+                .setUri(uri)
+                .setCredentialHeader(X_API_KEY, "secret")
+                .setHeader(X_TEST_HEADER, "visible")
+                .build();
+        StatusResponse response = executeRequest(server, request, createStatusResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(200);
+    }
+
+    private static URI redirectingUri(URI uri, URI location)
+    {
+        return uriBuilderFrom(uri)
+                .addParameter("redirect", location.toString())
+                .build();
     }
 
     @Test
