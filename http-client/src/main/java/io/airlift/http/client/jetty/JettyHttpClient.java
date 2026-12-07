@@ -18,6 +18,7 @@ import io.airlift.http.client.HttpStatusListener;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.RequestStats;
 import io.airlift.http.client.ResponseHandler;
+import io.airlift.http.client.ResponseTooLargeException;
 import io.airlift.http.client.StaticBodyGenerator;
 import io.airlift.http.client.StreamingBodyGenerator;
 import io.airlift.http.client.StreamingResponse;
@@ -49,6 +50,8 @@ import org.eclipse.jetty.client.AbstractConnectionPool;
 import org.eclipse.jetty.client.BasicAuthentication.BasicResult;
 import org.eclipse.jetty.client.ByteBufferRequestContent;
 import org.eclipse.jetty.client.BytesRequestContent;
+import org.eclipse.jetty.client.Connection;
+import org.eclipse.jetty.client.ConnectionPoolAccessor;
 import org.eclipse.jetty.client.ContentDecoder;
 import org.eclipse.jetty.client.Destination;
 import org.eclipse.jetty.client.HttpClient;
@@ -56,6 +59,7 @@ import org.eclipse.jetty.client.HttpClientTransport;
 import org.eclipse.jetty.client.HttpProxy;
 import org.eclipse.jetty.client.InputStreamRequestContent;
 import org.eclipse.jetty.client.InputStreamResponseListener;
+import org.eclipse.jetty.client.Origin;
 import org.eclipse.jetty.client.Origin.Address;
 import org.eclipse.jetty.client.PathRequestContent;
 import org.eclipse.jetty.client.Response;
@@ -98,17 +102,24 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
+import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.SelectableChannel;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -117,9 +128,11 @@ import java.util.Queue;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -154,6 +167,7 @@ public class JettyHttpClient
     static final AttributeKey<Boolean> EXCEPTION_ESCAPED = AttributeKey.booleanKey("exception.escaped");
 
     private static final String STATS_KEY = "airlift_stats";
+    private static final String STATUS_LISTENER_FAILURE = "airlift_status_listener_failure";
 
     private static final AtomicLong NAME_COUNTER = new AtomicLong();
 
@@ -174,6 +188,9 @@ public class JettyHttpClient
     private final Duration requestTimeout;
     private final Duration idleTimeout;
     private final boolean recordRequestComplete;
+    private final boolean resetConnectionsOnFailure;
+    private final ConnectionResets connectionResets = new ConnectionResets();
+    private final AtomicInteger resetCount = new AtomicInteger();
     private final boolean logEnabled;
     private final MonitoredQueuedThreadPoolMBean monitoredQueuedThreadPoolMBean;
     private final ConnectionStats connectionStats;
@@ -274,6 +291,7 @@ public class JettyHttpClient
         requestTimeout = config.getRequestTimeout();
         idleTimeout = config.getIdleTimeout();
         recordRequestComplete = config.getRecordRequestComplete();
+        resetConnectionsOnFailure = config.isResetConnectionsOnFailure();
 
         SslContextFactory.Client sslContextFactory = maybeSslContextFactory.orElseGet(() -> getSslContextFactory(config, environment));
 
@@ -392,6 +410,10 @@ public class JettyHttpClient
                 }
             };
             httpClient.getContentDecoderFactories().put(placeholder);
+        }
+
+        if (resetConnectionsOnFailure) {
+            httpClient.getRequestListeners().addBeginListener(connectionResets::stamp);
         }
 
         try {
@@ -903,6 +925,11 @@ public class JettyHttpClient
         }
     }
 
+    /**
+     * Executes a request synchronously. Connection resets cover transport failures until the response
+     * headers are received: a failure while the response body is being read, by the response handler or
+     * from the content stream returned to the caller, does not reset connections.
+     */
     private <T, E extends Exception> InternalResponse<T> internalExecute(Request request, OptionalLong maxResponseContentLength, ExceptionHandler<T, E> exceptionHandler, Span span)
             throws E
     {
@@ -931,8 +958,13 @@ public class JettyHttpClient
         catch (TimeoutException e) {
             stats.recordRequestFailed();
             requestLogger.log(context.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
+            // capture the request of the exchange that is still in the conversation before the abort:
+            // the abort can publish the result asynchronously and terminate the exchange, which removes
+            // it from the conversation, so the capture must not happen after the abort
+            org.eclipse.jetty.client.Request activeRequest = currentExchangeRequest(context.request());
             context.request().abort(e);
             IO.close(listener);
+            resetConnectionsOnFailure(failedRequest(activeRequest, listener), e);
             return new InternalExceptionResponse<>(exceptionHandler.handleException(request, e));
         }
         catch (ExecutionException e) {
@@ -940,6 +972,7 @@ public class JettyHttpClient
             requestLogger.log(context.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
             IO.close(listener);
             Throwable cause = e.getCause();
+            resetConnectionsOnFailure(failedRequest(currentExchangeRequest(context.request()), listener), cause);
             if (cause instanceof Exception) {
                 return new InternalExceptionResponse<>(exceptionHandler.handleException(request, (Exception) cause));
             }
@@ -999,6 +1032,152 @@ public class JettyHttpClient
         };
     }
 
+    /**
+     * Returns the request of the exchange that failed, which is the redirect target when a redirected request failed.
+     * Falls back to the request that was sent when the exchange was not terminated yet.
+     */
+    private static org.eclipse.jetty.client.Request failedRequest(org.eclipse.jetty.client.Request activeRequest, InputStreamResponseListener listener)
+    {
+        try {
+            // the result is available as soon as get() has thrown the ExecutionException
+            Result result = listener.await(0, MILLISECONDS);
+            if (result != null) {
+                return result.getRequest();
+            }
+        }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return activeRequest;
+        }
+        catch (TimeoutException ignored) {
+            // the exchange can still be terminating: the abort publishes the result through a
+            // SerializedInvoker, so the result is not guaranteed to be available immediately
+        }
+        // the caller captured the request of the exchange that is still in the conversation:
+        // it is the request whose connection failed, regardless of when the abort publishes
+        // the result or removes the terminated exchange from the conversation
+        return activeRequest;
+    }
+
+    private static org.eclipse.jetty.client.Request currentExchangeRequest(org.eclipse.jetty.client.Request request)
+    {
+        if (request instanceof HttpRequest httpRequest) {
+            HttpExchange exchange = httpRequest.getConversation().getExchanges().peekLast();
+            if (exchange != null) {
+                return exchange.getRequest();
+            }
+        }
+        return request;
+    }
+
+    /**
+     * Closes every pooled connection to the origin of a request that failed with a transport error on a connection,
+     * so that the next request to the origin resolves its address again.
+     * <p>
+     * The failures that a reset causes, or that are reported while it runs, are not transport failures of the
+     * connections that are pooled afterwards, so they do not reset again: only the failure of a request that
+     * was sent after the last reset of its origin resets.
+     */
+    private void resetConnectionsOnFailure(org.eclipse.jetty.client.Request failedRequest, Throwable failure)
+    {
+        if (!resetConnectionsOnFailure) {
+            return;
+        }
+        try {
+            if (!isTransportFailure(failedRequest, failure)) {
+                return;
+            }
+            URI uri = failedRequest.getURI();
+            String scheme = uri.getScheme().toLowerCase(Locale.ENGLISH);
+            Origin.Address address = new Origin.Address(uri.getHost().toLowerCase(Locale.ENGLISH), normalizePort(scheme, uri.getPort()));
+            int closed = connectionResets.reset(failedRequest, () -> closeConnections(scheme, address));
+            if (closed < 0) {
+                return;
+            }
+            resetCount.incrementAndGet();
+            if (closed > 0) {
+                log.info("Closed %s pooled connections to %s after transport failure: %s", closed, address, Throwables.getRootCause(failure));
+            }
+            else {
+                log.debug("No pooled connections to close at %s after transport failure: %s", address, Throwables.getRootCause(failure));
+            }
+        }
+        catch (Throwable t) {
+            // the reset is best effort and must not hide the request failure
+            log.debug(t, "Cannot reset connections after transport failure %s", failure);
+        }
+    }
+
+    // A transport failure is a failure to communicate with the server; it is not a failure to process the communication
+    static boolean isTransportFailure(org.eclipse.jetty.client.Request failedRequest, Throwable failure)
+    {
+        // an exception thrown by a status listener is not a transport failure, even when it is an IOException
+        if (failedRequest.getAttributes().get(STATUS_LISTENER_FAILURE) == failure) {
+            return false;
+        }
+        List<Throwable> causes = Throwables.getCausalChain(failure);
+        // local interruptions and cancellations are not failures of the server, even when wrapped in an IOException
+        for (Throwable cause : causes) {
+            // the exact class only: a SocketTimeoutException extends InterruptedIOException, but is a transport failure
+            if (cause instanceof ResponseTooLargeException
+                    || cause.getClass() == InterruptedIOException.class
+                    || cause instanceof InterruptedException
+                    || cause instanceof ClosedByInterruptException
+                    || cause instanceof CancellationException
+                    || cause instanceof RequestCancelledException
+                    || cause instanceof RejectedExecutionException
+                    || cause instanceof Error) {
+                return false;
+            }
+        }
+        for (Throwable cause : causes) {
+            if (cause instanceof IOException || cause instanceof TimeoutException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int closeConnections(String scheme, Origin.Address address)
+    {
+        Set<Connection> connections = Collections.newSetFromMap(new IdentityHashMap<>());
+        int closed = 0;
+        for (Destination destination : httpClient.getDestinations()) {
+            Origin origin = destination.getOrigin();
+            if (!origin.getScheme().equals(scheme) || !origin.getAddress().equals(address)
+                    || !(destination instanceof HttpDestination httpDestination)
+                    || !(httpDestination.getConnectionPool() instanceof AbstractConnectionPool pool)) {
+                continue;
+            }
+            connections.addAll(ConnectionPoolAccessor.getAllConnections(pool));
+            connections.removeIf(connection -> connection == null || connection.isClosed());
+
+            // The connections are closed before they are removed. Jetty sends the queued requests when
+            // a connection is closed or removed, so a queued request can be dispatched while this pass
+            // is still closing the remaining connections; it is aborted with the connection it was sent
+            // on, and the generation guard keeps such a failure from resetting the pool again.
+            // close() is immediate for HTTP/1.1 and aborts the active streams of an HTTP/2 connection.
+            closeAll(connections);
+            connections.forEach(httpDestination::remove);
+            closed += connections.size();
+            connections.clear();
+        }
+        return closed;
+    }
+
+    static void closeAll(Collection<Connection> connections)
+    {
+        // one failing connection must not leave the rest of the pool pinned to the dead address
+        for (Connection connection : connections) {
+            try {
+                connection.close();
+            }
+            catch (RuntimeException e) {
+                log.debug(e, "Failed to close pooled connection");
+            }
+        }
+    }
+
     static String getHttpVersion(HttpVersion version)
     {
         // According to the RFCs:
@@ -1040,7 +1219,7 @@ public class JettyHttpClient
         RequestContext jettyRequest = buildRequestContext(request);
 
         DataSize maxResponseContentLength = getMaxResponseContentLength(request);
-        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete);
+        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete, this::resetConnectionsOnFailure);
         JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, Ints.saturatedCast(maxResponseContentLength.toBytes()));
 
         try {
@@ -1052,7 +1231,7 @@ public class JettyHttpClient
             }
             // normally this is a rejected execution exception because the client has been closed
             requestLogger.log(jettyRequest.info(), ResponseInfo.failed(Optional.empty(), Optional.of(e)));
-            future.failed(e);
+            future.failed(e, jettyRequest.request());
             return future;
         }
     }
@@ -1196,6 +1375,12 @@ public class JettyHttpClient
     public long getRequestTimeoutMillis()
     {
         return requestTimeout.toMillis();
+    }
+
+    @Managed
+    public int getResetCount()
+    {
+        return resetCount.get();
     }
 
     @Override
@@ -1483,6 +1668,10 @@ public class JettyHttpClient
                     listener.statusReceived(response.getStatus());
                 }
                 catch (Exception e) {
+                    // the first failure is the one that aborts the exchange
+                    if (!response.getRequest().getAttributes().containsKey(STATUS_LISTENER_FAILURE)) {
+                        response.getRequest().attribute(STATUS_LISTENER_FAILURE, e);
+                    }
                     response.abort(e);
                 }
             });

@@ -6,6 +6,7 @@ import io.airlift.http.client.Request;
 import io.airlift.http.client.ResponseHandler;
 import io.airlift.http.client.StreamingResponse;
 import io.airlift.http.client.TestingSocksProxy;
+import org.junit.jupiter.api.AfterEach;
 
 import java.util.Optional;
 
@@ -42,6 +43,34 @@ public class TestJettyHttpClientSocksProxy
     {
         try (TestingSocksProxy testingSocksProxy = new TestingSocksProxy().start(); JettyHttpClient client = server.createClient(config.setSocksProxy(testingSocksProxy.getHostAndPort()))) {
             return client.execute(request, responseHandler);
+        }
+    }
+
+    private TestingSocksProxy testingSocksProxy;
+
+    @Override
+    protected HttpClientConfig proxyConfig(HttpClientConfig config)
+            throws Exception
+    {
+        if (testingSocksProxy == null) {
+            testingSocksProxy = new TestingSocksProxy().start();
+        }
+        return config.setSocksProxy(testingSocksProxy.getHostAndPort());
+    }
+
+    @Override
+    protected boolean isProxied()
+    {
+        return true;
+    }
+
+    @AfterEach
+    void closeProxy()
+            throws Exception
+    {
+        if (testingSocksProxy != null) {
+            testingSocksProxy.close();
+            testingSocksProxy = null;
         }
     }
 }
