@@ -379,6 +379,79 @@ public class TestBufferedHandler
         bufferedHandler.close();
     }
 
+    @Test
+    public void testRepeatedIdleWakeups()
+            throws InterruptedException
+    {
+        TestingMessageOutput testingMessageOutput = new TestingMessageOutput();
+        BufferedHandler bufferedHandler = new BufferedHandler(
+                testingMessageOutput,
+                testingFormatter(),
+                TestBufferedHandler::serializeMultiset,
+                new ErrorManager(),
+                RateLimiter.create(10),
+                Duration.ofSeconds(5),
+                100,
+                100);
+        bufferedHandler.initialize();
+        List<String> expected = new ArrayList<>();
+        try {
+            for (int i = 0; i < 20; i++) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!bufferedHandler.isDrainerWaiting()) {
+                    assertThat(System.nanoTime()).isLessThan(deadline);
+                    sleepUninterruptibly(1, TimeUnit.MILLISECONDS);
+                }
+                CountDownLatch writeAttemptLatch = testingMessageOutput.getNextWriteAttemptLatch();
+                LogRecord record = logRecord(INFO, "TestLogger", String.valueOf(i));
+                expected.add(testingFormatter().format(record));
+                bufferedHandler.publish(record);
+                assertThat(writeAttemptLatch.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(bufferedHandler.requestFullFlush()).succeedsWithin(5, TimeUnit.SECONDS);
+            }
+        }
+        finally {
+            bufferedHandler.close();
+        }
+        assertThat(testingMessageOutput.getFlushedMessages()).containsExactlyElementsOf(expected);
+        assertThat(bufferedHandler.getDroppedMessages()).isZero();
+    }
+
+    @Test
+    public void testCapacityOneDrop()
+    {
+        TestingMessageOutput testingMessageOutput = new TestingMessageOutput();
+        BufferedHandler bufferedHandler = new BufferedHandler(
+                testingMessageOutput,
+                testingFormatter(),
+                TestBufferedHandler::serializeMultiset,
+                new ErrorManager(),
+                RateLimiter.create(100),
+                Duration.ofSeconds(5),
+                10,
+                1);
+
+        bufferedHandler.publish(logRecord(INFO, "TestLogger", "0"));
+        bufferedHandler.publish(logRecord(INFO, "TestLogger", "1"));
+        assertThat(bufferedHandler.getDroppedMessages()).isEqualTo(1);
+
+        bufferedHandler.initialize();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!bufferedHandler.isDrainerWaiting()) {
+                assertThat(System.nanoTime()).isLessThan(deadline);
+                sleepUninterruptibly(1, TimeUnit.MILLISECONDS);
+            }
+        }
+        finally {
+            bufferedHandler.close();
+        }
+
+        assertThat(testingMessageOutput.getFlushedMessages()).containsExactly(
+                BufferedHandler.class.getName() + ":TestLogger=1",
+                "TestLogger:1");
+    }
+
     private static Formatter testingFormatter()
     {
         return new Formatter()
