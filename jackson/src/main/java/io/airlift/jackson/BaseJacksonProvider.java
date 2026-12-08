@@ -82,7 +82,7 @@ public abstract class BaseJacksonProvider<
          * See: https://github.com/FasterXML/jackson-core/issues/332.
          */
         factoryBuilder.disable(TokenStreamFactory.Feature.INTERN_PROPERTY_NAMES);
-        factoryBuilder.recyclerPool(JsonRecyclerPools.threadLocalPool());
+        factoryBuilder.recyclerPool(JsonRecyclerPools.sharedHybridPool());
 
         mapperBuilder = mapperBuilderFactory.apply(factoryBuilder.build());
 

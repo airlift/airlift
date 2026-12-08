@@ -31,6 +31,7 @@ import org.junit.jupiter.api.TestInstance;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.core.util.JsonRecyclerPools;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.deser.std.StdScalarDeserializer;
@@ -90,6 +91,13 @@ public class TestJsonModule
         String json = jsonMapper.writeValueAsString(CAR);
         Car actual = jsonMapper.readValue(json, Car.class);
         assertThat(actual).isEqualTo(CAR);
+    }
+
+    @Test
+    public void testRecyclerPool()
+    {
+        assertThat(jsonMapper.tokenStreamFactory()._getRecyclerPool())
+                .isSameAs(JsonRecyclerPools.sharedHybridPool());
     }
 
     @Test
