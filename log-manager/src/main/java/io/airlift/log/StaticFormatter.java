@@ -1,10 +1,10 @@
 package io.airlift.log;
 
 import com.google.common.base.Joiner;
-import com.google.common.base.Joiner.MapJoiner;
 import com.google.common.collect.ImmutableMap;
 import io.opentelemetry.api.baggage.Baggage;
 import io.opentelemetry.context.Context;
+import jakarta.annotation.Nullable;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -25,7 +25,6 @@ import static io.airlift.log.TerminalColors.Color.PURPLE;
 import static io.airlift.log.TerminalColors.Color.RED;
 import static java.time.temporal.ChronoField.DAY_OF_MONTH;
 import static java.time.temporal.ChronoField.HOUR_OF_DAY;
-import static java.time.temporal.ChronoField.MILLI_OF_SECOND;
 import static java.time.temporal.ChronoField.MINUTE_OF_HOUR;
 import static java.time.temporal.ChronoField.MONTH_OF_YEAR;
 import static java.time.temporal.ChronoField.SECOND_OF_MINUTE;
@@ -37,11 +36,7 @@ class StaticFormatter
         extends Formatter
 {
     private static final ZoneId SYSTEM_ZONE = ZoneId.systemDefault().normalized();
-    private static final MapJoiner BAGGAGE_JOINER = Joiner.on(",").withKeyValueSeparator("=");
-    private final String annotations;
-    private final TerminalColors colors;
-
-    private static final DateTimeFormatter TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
+    private static final DateTimeFormatter PREFIX_FORMATTER = new DateTimeFormatterBuilder()
             .parseCaseInsensitive()
             .appendValue(YEAR, 4, 10, SignStyle.EXCEEDS_PAD)
             .appendLiteral('-')
@@ -55,9 +50,16 @@ class StaticFormatter
             .appendLiteral(':')
             .appendValue(SECOND_OF_MINUTE, 2)
             .appendLiteral('.')
-            .appendValue(MILLI_OF_SECOND, 3)
+            .toFormatter(Locale.US);
+    private static final DateTimeFormatter OFFSET_FORMATTER = new DateTimeFormatterBuilder()
+            .parseCaseInsensitive()
             .appendOffset("+HHMM", "Z")
             .toFormatter(Locale.US);
+
+    private final String annotations;
+    private final TerminalColors colors;
+    @Nullable
+    private volatile CachedSecond cachedSecond;
 
     public StaticFormatter()
     {
@@ -66,10 +68,15 @@ class StaticFormatter
 
     public StaticFormatter(Map<String, String> logAnnotations, boolean interactive)
     {
+        this(logAnnotations, new TerminalColors(interactive));
+    }
+
+    StaticFormatter(Map<String, String> logAnnotations, TerminalColors colors)
+    {
         requireNonNull(logAnnotations, "logAnnotations is null");
         // annotations are fixed for the lifetime of the formatter, so join them once instead of on every record
         this.annotations = Joiner.on(",").withKeyValueSeparator("=").join(logAnnotations);
-        this.colors = new TerminalColors(interactive);
+        this.colors = requireNonNull(colors, "colors is null");
     }
 
     @Override
@@ -82,11 +89,10 @@ class StaticFormatter
     @Override
     public String format(LogRecord record)
     {
-        ZonedDateTime timestamp = ZonedDateTime.ofInstant(Instant.ofEpochMilli(record.getMillis()), SYSTEM_ZONE);
         Level level = Level.fromJulLevel(record.getLevel());
 
         StringBuilder builder = new StringBuilder(256)
-                .append(colors.colored(TIMESTAMP_FORMATTER.format(timestamp), BRIGHT_BLACK))
+                .append(colors.colored(formatTimestamp(record.getMillis()), BRIGHT_BLACK))
                 .append('\t')
                 .append(colors.colored(level.name(), level))
                 .append('\t')
@@ -125,10 +131,38 @@ class StaticFormatter
         return builder.toString();
     }
 
+    private String formatTimestamp(long epochMillis)
+    {
+        long epochSecond = Math.floorDiv(epochMillis, 1000L);
+        int millis = Math.floorMod(epochMillis, 1000);
+        CachedSecond second = cachedSecond;
+        if (second == null || second.epochSecond() != epochSecond) {
+            ZonedDateTime dateTime = ZonedDateTime.ofInstant(Instant.ofEpochSecond(epochSecond), SYSTEM_ZONE);
+            second = new CachedSecond(
+                    epochSecond,
+                    PREFIX_FORMATTER.format(dateTime),
+                    OFFSET_FORMATTER.format(dateTime));
+            cachedSecond = second;
+        }
+        return second.prefix()
+                + ((char) ('0' + millis / 100))
+                + ((char) ('0' + (millis / 10) % 10))
+                + ((char) ('0' + millis % 10))
+                + second.offset();
+    }
+
     private static String formatBaggage(Baggage baggage)
     {
-        ImmutableMap.Builder<String, String> builder = ImmutableMap.builderWithExpectedSize(baggage.size());
-        baggage.forEach((key, entry) -> builder.put(key, entry.getValue()));
-        return "baggage=" + BAGGAGE_JOINER.join(builder.buildOrThrow());
+        StringBuilder builder = new StringBuilder("baggage=");
+        int startLength = builder.length();
+        baggage.forEach((key, entry) -> {
+            if (builder.length() > startLength) {
+                builder.append(',');
+            }
+            builder.append(key).append('=').append(entry.getValue());
+        });
+        return builder.toString();
     }
+
+    private record CachedSecond(long epochSecond, String prefix, String offset) {}
 }

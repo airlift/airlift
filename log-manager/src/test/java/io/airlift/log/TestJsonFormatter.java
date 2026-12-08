@@ -29,28 +29,17 @@ public class TestJsonFormatter
     @Test
     public void testMinimalJsonErrorLogLine()
     {
-        JsonRecord original = new JsonRecord(
-                Instant.now(),
-                Level.DEBUG,
-                "thread-0",
-                "TestLogger",
-                "Test Log Message",
-                List.of(),
-                new Exception("Test Exception 1"),
-                Context.root(),
-                ImmutableMap.of());
-
-        RuntimeException exception = new RuntimeException("Test Exception 2");
-        String minimalJsonErrorLogLine = (new JsonFormatter(ImmutableMap.of())).minimalJsonErrorLogLine(original, exception);
+        Instant timestamp = Instant.now();
+        String minimalJsonErrorLogLine = (new JsonFormatter(ImmutableMap.of())).minimalJsonErrorLogLine(timestamp, "Test Exception 2");
 
         assertThat(minimalJsonErrorLogLine).as("Log lines should end with newline").endsWith("\n");
 
         assertThat(jsonCodec(JsonRecord.class).fromJson(minimalJsonErrorLogLine)).isEqualTo(new JsonRecord(
-                original.getTimestamp(),
+                timestamp,
                 Level.ERROR,
                 null,
                 null,
-                exception.getMessage(),
+                "Test Exception 2",
                 (Object[]) null,
                 null,
                 Context.root(),
@@ -237,5 +226,56 @@ public class TestJsonFormatter
 
         Map<String, Object> jsonMap = mapJsonCodec(String.class, Object.class).fromJson(logMessage);
         assertThat(jsonMap).doesNotContainKey("baggage");
+    }
+
+    @Test
+    public void testNullParameter()
+    {
+        Object nullToString = new Object()
+        {
+            @Override
+            public String toString()
+            {
+                return null;
+            }
+        };
+        LogRecord record = new LogRecord(java.util.logging.Level.INFO, "original message");
+        record.setParameters(new Object[] {"a", null, nullToString});
+
+        assertThat(new JsonFormatter(ImmutableMap.of()).format(record))
+                .contains("\"message\":\"original message\"")
+                .contains("\"parameters\":[\"a\",\"null\",null]");
+    }
+
+    @Test
+    public void testThrowingThrowableFallback()
+    {
+        JsonFormatter formatter = new JsonFormatter(ImmutableMap.of("env", "prod"));
+
+        LogRecord throwingRecord = new LogRecord(Level.ERROR.toJulLevel(), "original message");
+        throwingRecord.setThrown(new RuntimeException()
+        {
+            @Override
+            public String getMessage()
+            {
+                throw new UnsupportedOperationException("broken getMessage");
+            }
+        });
+        Map<String, Object> fallback = mapJsonCodec(String.class, Object.class).fromJson(formatter.format(throwingRecord));
+        assertThat(fallback.get("message")).isEqualTo("broken getMessage");
+        assertThat(fallback.get("throwableClass")).isEqualTo(UnsupportedOperationException.class.getName());
+
+        LogRecord selfThrowingRecord = new LogRecord(Level.ERROR.toJulLevel(), "original message");
+        selfThrowingRecord.setThrown(new RuntimeException()
+        {
+            @Override
+            public String getMessage()
+            {
+                throw this;
+            }
+        });
+        JsonRecord minimal = jsonCodec(JsonRecord.class).fromJson(formatter.format(selfThrowingRecord));
+        assertThat(minimal.getLevel()).isEqualTo(Level.ERROR);
+        assertThat(minimal.getMessage()).isEqualTo("Unable to format log record");
     }
 }

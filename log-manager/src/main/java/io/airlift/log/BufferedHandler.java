@@ -4,6 +4,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableMultiset;
 import com.google.common.collect.Multiset;
+import com.google.common.math.IntMath;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.RateLimiter;
 import com.google.common.util.concurrent.SettableFuture;
@@ -13,13 +14,14 @@ import jakarta.annotation.Nullable;
 import org.weakref.jmx.Managed;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.ErrorManager;
 import java.util.logging.Formatter;
@@ -53,6 +55,7 @@ public class BufferedHandler
     }
 
     private static final byte[] EMPTY_BYTES = new byte[0];
+    private static final int MAX_DRAIN_BATCH_SIZE = 512;
 
     private final MessageAndSource terminalMessage = new MessageAndSource(EMPTY_BYTES, "", SettableFuture.create());
     private final ExecutorService bufferDrainExecutor = newSingleThreadExecutor(daemonThreadsNamed("log-buffer-drainer"));
@@ -66,10 +69,17 @@ public class BufferedHandler
     private final Duration maxCloseTime;
     private final int messageFlushCount;
 
-    // queueDrainLock ensures that queue and dropCountBySource are kept in sync as data is extracted or moved between these structures
+    // queueDrainLock guards queue, dropCountBySource, terminalMessageDequeued, flushedSignal, drainerThread, drainerWaiting, and batchEnd
     private final ReentrantLock queueDrainLock = new ReentrantLock();
-    private final Condition recordEnqueued = queueDrainLock.newCondition();
+    private final int maxBufferSize;
+    @GuardedBy("queueDrainLock")
     private final Deque<MessageAndSource> queue;
+    // Active drain batch slots [batchHead, batchEnd) remain eligible for FIFO eviction under queueDrainLock;
+    // slot ownership is transferred via batchHead CAS so at most one thread reads and clears each index.
+    private final MessageAndSource[] batch;
+    private final AtomicInteger batchHead = new AtomicInteger();
+    @GuardedBy("queueDrainLock")
+    private int batchEnd;
     @GuardedBy("queueDrainLock")
     private final Multiset<String> dropCountBySource = HashMultiset.create();
     @GuardedBy("queueDrainLock")
@@ -78,6 +88,11 @@ public class BufferedHandler
     @Nullable
     @GuardedBy("queueDrainLock")
     private SettableFuture<Void> flushedSignal;
+    @Nullable
+    @GuardedBy("queueDrainLock")
+    private Thread drainerThread;
+    @GuardedBy("queueDrainLock")
+    private boolean drainerWaiting;
 
     public BufferedHandler(MessageOutput messageOutput, Formatter formatter, ErrorManager errorManager)
     {
@@ -110,7 +125,9 @@ public class BufferedHandler
         checkArgument(messageFlushCount > 0, "messageFlushCount must be greater than zero");
         this.messageFlushCount = messageFlushCount;
         checkArgument(maxBufferSize > 0, "maxBufferSize must be greater than zero");
-        queue = new LinkedBlockingDeque<>(maxBufferSize);
+        this.maxBufferSize = maxBufferSize;
+        this.queue = new ArrayDeque<>(Math.min(maxBufferSize, 1024));
+        this.batch = new MessageAndSource[Math.min(maxBufferSize, MAX_DRAIN_BATCH_SIZE)];
     }
 
     private static String defaultFormatDropSummary(Multiset<String> dropCountBySource)
@@ -132,95 +149,222 @@ public class BufferedHandler
     private void bufferDrainLoop()
     {
         int flushCounter = 0;
+
+        queueDrainLock.lock();
+        try {
+            drainerThread = Thread.currentThread();
+        }
+        finally {
+            queueDrainLock.unlock();
+        }
+
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 Multiset<String> dropSnapshot = ImmutableMultiset.of();
+                int batchStart = 0;
+                int batchCount = 0;
                 MessageAndSource message = null;
                 SettableFuture<Void> flushedSignal = null;
+                boolean writeFailed = false;
                 try {
                     // Extract work to do
-                    queueDrainLock.lock();
-                    try {
-                        while (true) {
+                    while (true) {
+                        boolean needsIdleFlush = false;
+                        queueDrainLock.lock();
+                        try {
+                            drainerWaiting = false;
+
                             if (!dropCountBySource.isEmpty()) {
                                 dropSnapshot = ImmutableMultiset.copyOf(dropCountBySource);
                                 dropCountBySource.clear();
                             }
 
-                            // Always check if there are any messages (even if we have a drop snapshot to process) to ensure that we
-                            // are processing at least some messages during overload conditions, and not just only printing drop summaries.
-                            // Note: queuePollFirst() will return null and set terminalMessageDequeued when encountering terminalMessage.
-                            message = queuePollFirst();
+                            int head = batchHead.get();
+                            if (head < batchEnd) {
+                                // Continue draining surviving entries already staged in batch without moving them back and forth.
+                                message = batch[head];
+                                batch[head] = null;
+                                head++;
+                                if (head < batchEnd) {
+                                    batchHead.set(head);
+                                    batchStart = head;
+                                    batchCount = batchEnd;
+                                }
+                                else {
+                                    batchEnd = 0;
+                                    batchHead.set(0);
+                                }
+                            }
+                            else {
+                                batchEnd = 0;
+                                batchHead.set(0);
 
-                            // Move any pending flush signal to the local variable for handling
-                            flushedSignal = this.flushedSignal;
-                            this.flushedSignal = null;
+                                // Coalesce any leading flush markers (including consecutive flushes after an evicted flush)
+                                // before dequeuing newer user records.
+                                while (!terminalMessageDequeued && queue.peekFirst() != null && queue.peekFirst().flushSignal() != null) {
+                                    queuePollFirst();
+                                }
+
+                                flushedSignal = this.flushedSignal;
+                                this.flushedSignal = null;
+
+                                // Always check if there are any messages (even if we have a drop snapshot or a pending flush signal)
+                                // so we reserve at least one user record and cannot starve delivery under sustained overload.
+                                if (!terminalMessageDequeued) {
+                                    while (batchCount < batch.length) {
+                                        MessageAndSource next = queue.peekFirst();
+                                        if (next == null || next.flushSignal() != null) {
+                                            break;
+                                        }
+                                        batch[batchCount++] = queue.pollFirst();
+                                    }
+                                    if (batchCount > 0) {
+                                        // Reserve the first record immediately so overload during drop-summary writing cannot starve delivery.
+                                        message = batch[0];
+                                        batch[0] = null;
+                                        if (batchCount > 1) {
+                                            batchEnd = batchCount;
+                                            batchHead.set(1);
+                                            batchStart = 1;
+                                        }
+                                        else {
+                                            batchCount = 0;
+                                        }
+                                    }
+                                }
+                            }
 
                             if (!dropSnapshot.isEmpty() || message != null || flushedSignal != null) {
                                 // Work found
                                 break;
                             }
 
-                            if (terminalMessageDequeued) {
-                                // Graceful way to exit the drain loop (other than via interruption). The pending flushedSignal
-                                // (which will be set, because terminalMessage embeds a flush signal) will be notified
-                                // in the outer finally block
+                            if (flushCounter > 0) {
+                                // Flush pending writes before going idle or exiting
+                                needsIdleFlush = true;
+                            }
+                            else if (terminalMessageDequeued) {
+                                // Graceful way to exit the drain loop (other than via interruption)
                                 return;
                             }
+                            else {
+                                drainerWaiting = true;
+                            }
+                        }
+                        finally {
+                            queueDrainLock.unlock();
+                        }
 
-                            recordEnqueued.await();
+                        if (needsIdleFlush) {
+                            flushMessageOutputSafe();
+                            flushCounter = 0;
+                            continue;
+                        }
+
+                        LockSupport.park(this);
+                        if (Thread.interrupted()) {
+                            throw new InterruptedException();
                         }
                     }
-                    finally {
-                        queueDrainLock.unlock();
-                    }
-                    // For safety: dropSnapshot and message will be requeued in the finally block if not explicitly unreferenced
+                    // For safety: dropSnapshot, message, and unsent batch entries will be requeued in the finally block if not explicitly cleared
 
                     // Dropped messages occurred before the current, and so drop snapshot need to be written first
                     if (!dropSnapshot.isEmpty()) {
                         if (!writeMessageOutputSafe(formatMessageBytes(createDropSummaryRecord(dropSnapshot)))) {
+                            writeFailed = true;
                             errorRetryLimiter.acquire();
                             continue;
                         }
                         dropSnapshot = ImmutableMultiset.of();
                         flushCounter++;
+                        if (flushedSignal == null && flushCounter >= messageFlushCount) {
+                            flushMessageOutputSafe();
+                            flushCounter = 0;
+                        }
                     }
 
-                    // Then write the message
+                    // Complete any pending flush (including an evicted flush marker) before writing newer messages,
+                    // so a blocked write cannot delay a flush requested before those messages were published.
+                    if (flushedSignal != null) {
+                        flushMessageOutputSafe();
+                        flushCounter = 0;
+                        flushedSignal.set(null);
+                        flushedSignal = null;
+                    }
+
+                    // Write reserved first message, then any remaining drained batch records;
+                    // stop if a producer evicted from this batch so the drop summary is emitted before later records.
                     if (message != null) {
                         if (!writeMessageOutputSafe(message.logMessage())) {
+                            writeFailed = true;
                             errorRetryLimiter.acquire();
                             continue;
                         }
                         message = null;
                         flushCounter++;
+                        if (flushCounter >= messageFlushCount) {
+                            flushMessageOutputSafe();
+                            flushCounter = 0;
+                        }
                     }
 
-                    // Flush after some number of messages or if a flush was requested or if there is nothing more to process at the moment
-                    if (flushCounter >= messageFlushCount || flushedSignal != null || !hasDrainingWork()) {
-                        flushMessageOutputSafe();
-                        flushCounter = 0;
+                    for (int expectedIndex = batchStart; expectedIndex < batchCount && !Thread.currentThread().isInterrupted(); expectedIndex++) {
+                        if (!batchHead.compareAndSet(expectedIndex, expectedIndex + 1)) {
+                            break;
+                        }
+                        MessageAndSource next = batch[expectedIndex];
+                        batch[expectedIndex] = null;
+                        if (!writeMessageOutputSafe(next.logMessage())) {
+                            message = next;
+                            writeFailed = true;
+                            errorRetryLimiter.acquire();
+                            break;
+                        }
+                        flushCounter++;
+                        if (flushCounter >= messageFlushCount) {
+                            flushMessageOutputSafe();
+                            flushCounter = 0;
+                        }
                     }
                 }
                 finally {
-                    if (message != null || !dropSnapshot.isEmpty()) {
-                        // Return messages that failed
+                    if (message != null || !dropSnapshot.isEmpty() || (batchHead.get() < batchCount && Thread.currentThread().isInterrupted())) {
+                        // Return messages that failed or were not yet written
                         queueDrainLock.lock();
                         try {
-                            // Return a failed message to the queue, or drop it if at capacity.
-                            if (message != null) {
-                                // If terminalMessage has been dequeued, the queue is finished and this message must now become part of the drop summary.
-                                // If dropCountBySource is nonempty, then need to drop the current message because subsequent messages have already been dropped (regardless of the current queue size).
-                                // If the queue is full, then also need to drop the current message. NOTE: this must be the last condition checked.
-                                if (terminalMessageDequeued || !dropCountBySource.isEmpty() || !queue.offerFirst(message)) {
-                                    dropCountBySource.add(message.sourceName());
-                                    droppedMessages.incrementAndGet();
+                            int remainingHead = batchHead.get();
+                            int remainingEnd = batchEnd;
+                            batchEnd = 0;
+                            batchHead.set(0);
+
+                            if (terminalMessageDequeued) {
+                                if (message != null) {
+                                    recordDropLocked(message.sourceName());
+                                }
+                                for (int i = remainingHead; i < remainingEnd; i++) {
+                                    recordDropLocked(batch[i].sourceName());
+                                    batch[i] = null;
+                                }
+                            }
+                            else {
+                                // Unwritten batch records already counted against maxBufferSize, so they always fit back at the head of queue.
+                                for (int i = remainingEnd - 1; i >= remainingHead; i--) {
+                                    queue.addFirst(batch[i]);
+                                    batch[i] = null;
+                                }
+                                if (message != null) {
+                                    if (!dropCountBySource.isEmpty() || queue.size() >= maxBufferSize) {
+                                        recordDropLocked(message.sourceName());
+                                    }
+                                    else {
+                                        queue.addFirst(message);
+                                    }
                                 }
                             }
 
                             // Merge back dropped messages snapshot
                             for (Multiset.Entry<String> entry : dropSnapshot.entrySet()) {
-                                dropCountBySource.add(entry.getElement(), entry.getCount());
+                                addDropCountLocked(entry.getElement(), entry.getCount());
                             }
                         }
                         finally {
@@ -229,9 +373,7 @@ public class BufferedHandler
                     }
                     // Ensure a message output is flushed and notify the initiators, if flush has been requested
                     if (flushedSignal != null) {
-                        // Ensure a flush occurs before notifying. When the terminal message is encountered message output may not
-                        // yet have been flushed
-                        if (flushCounter > 0) {
+                        if (!writeFailed || flushCounter > 0) {
                             flushMessageOutputSafe();
                             flushCounter = 0;
                         }
@@ -250,6 +392,19 @@ public class BufferedHandler
                 reportError("Unexpected buffer drain loop exception", e, GENERIC_FAILURE);
             }
         }
+    }
+
+    @GuardedBy("queueDrainLock")
+    private void addDropCountLocked(String source, int count)
+    {
+        dropCountBySource.setCount(source, IntMath.saturatedAdd(dropCountBySource.count(source), count));
+    }
+
+    @GuardedBy("queueDrainLock")
+    private void recordDropLocked(String source)
+    {
+        addDropCountLocked(source, 1);
+        droppedMessages.setOpaque(droppedMessages.getPlain() + 1);
     }
 
     /**
@@ -296,17 +451,6 @@ public class BufferedHandler
         return message;
     }
 
-    private boolean hasDrainingWork()
-    {
-        queueDrainLock.lock();
-        try {
-            return !dropCountBySource.isEmpty() || !queue.isEmpty();
-        }
-        finally {
-            queueDrainLock.unlock();
-        }
-    }
-
     private LogRecord createDropSummaryRecord(Multiset<String> droppedSnapshot)
     {
         try {
@@ -323,7 +467,7 @@ public class BufferedHandler
     private static class LogFormatException
             extends RuntimeException
     {
-        public LogFormatException(Throwable cause)
+        LogFormatException(Throwable cause)
         {
             super(cause);
         }
@@ -378,9 +522,35 @@ public class BufferedHandler
 
     private void queueInsert(MessageAndSource message)
     {
-        while (!queue.offerLast(message)) {
-            queueDrainLock.lock();
-            try {
+        queueDrainLock.lock();
+        try {
+            queueInsertLocked(message);
+        }
+        finally {
+            queueDrainLock.unlock();
+        }
+    }
+
+    @GuardedBy("queueDrainLock")
+    private void queueInsertLocked(MessageAndSource message)
+    {
+        if (terminalMessageDequeued) {
+            return;
+        }
+        if (queue.size() + batchEnd >= maxBufferSize) {
+            while (true) {
+                int head = batchHead.get();
+                int batchRemaining = Math.max(0, batchEnd - head);
+                if (queue.size() + batchRemaining < maxBufferSize) {
+                    break;
+                }
+                if (batchRemaining > 0) {
+                    if (batchHead.compareAndSet(head, head + 1)) {
+                        recordDropLocked(batch[head].sourceName());
+                        batch[head] = null;
+                    }
+                    continue;
+                }
                 MessageAndSource toDrop = queuePollFirst();
                 if (toDrop == null) {
                     if (terminalMessageDequeued) {
@@ -388,21 +558,13 @@ public class BufferedHandler
                     }
                     continue;
                 }
-                dropCountBySource.add(toDrop.sourceName());
-                droppedMessages.incrementAndGet();
-            }
-            finally {
-                queueDrainLock.unlock();
+                recordDropLocked(toDrop.sourceName());
             }
         }
-
-        // Notify drainer about new message
-        queueDrainLock.lock();
-        try {
-            recordEnqueued.signal();
-        }
-        finally {
-            queueDrainLock.unlock();
+        queue.addLast(message);
+        if (drainerWaiting) {
+            drainerWaiting = false;
+            LockSupport.unpark(drainerThread);
         }
     }
 
@@ -429,14 +591,13 @@ public class BufferedHandler
         }
 
         SettableFuture<Void> flushedSignal = SettableFuture.create();
-        queueInsert(new MessageAndSource(EMPTY_BYTES, "", flushedSignal));
-        // The terminal message may have already been enqueued, but we need to acquire the lock first to see whether
-        // we enqueued our flush signal before or after termination. If the queue is closed, we'll return the terminalMessage
-        // flush signal instead since that will complete when the final flush occurs.
         queueDrainLock.lock();
         try {
             if (inputClosed.get() || terminalMessageDequeued) {
                 flushedSignal = requireNonNull(terminalMessage.flushSignal(), "terminalMessage flush signal must not be null");
+            }
+            else {
+                queueInsertLocked(new MessageAndSource(EMPTY_BYTES, "", flushedSignal));
             }
         }
         finally {
@@ -467,6 +628,18 @@ public class BufferedHandler
         }
         finally {
             closeMessageOutputSafe();
+        }
+    }
+
+    @VisibleForTesting
+    boolean isDrainerWaiting()
+    {
+        queueDrainLock.lock();
+        try {
+            return drainerWaiting;
+        }
+        finally {
+            queueDrainLock.unlock();
         }
     }
 
