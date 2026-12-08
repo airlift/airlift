@@ -2,6 +2,8 @@ package io.airlift.http.client;
 
 import com.google.common.collect.ImmutableMap;
 import io.airlift.json.JsonCodec;
+import org.eclipse.jetty.http.HttpField;
+import org.eclipse.jetty.http.HttpHeader;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -56,5 +58,21 @@ public class TestHeaderName
                 """);
         assertThat(codec.fromJson(json)).isEqualTo(ImmutableMap.of(ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK, "yes"));
         assertThat(stringMapCodec.fromJson(json)).isEqualTo(ImmutableMap.of(ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK.toString(), "yes"));
+    }
+
+    @Test
+    public void testFromHttpField()
+    {
+        for (HttpHeader header : HttpHeader.values()) {
+            HeaderName first = HeaderName.of(new HttpField(header, "value"));
+            HeaderName second = HeaderName.of(new HttpField(header, "other"));
+            assertThat(first).isSameAs(second);
+            assertThat(first).isEqualTo(HeaderName.of(header.asString()));
+            assertThat(first.toString()).isEqualTo(header.lowerCaseName());
+        }
+
+        HeaderName custom = HeaderName.of(new HttpField("X-Custom-Test-Header", "value"));
+        assertThat(custom).isEqualTo(HeaderName.of("x-custom-test-header"));
+        assertThat(custom.toString()).isEqualTo("x-custom-test-header");
     }
 }

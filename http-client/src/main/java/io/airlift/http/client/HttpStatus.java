@@ -1,9 +1,5 @@
 package io.airlift.http.client;
 
-import com.google.common.collect.ImmutableMap;
-
-import java.util.Map;
-
 public enum HttpStatus
 {
     // 1xx
@@ -108,20 +104,34 @@ public enum HttpStatus
         return reason;
     }
 
-    private static final Map<Integer, HttpStatus> httpStatusCodes = buildStatusCodeMap();
+    private static final int MIN_STATUS_CODE;
+    private static final HttpStatus[] HTTP_STATUS_CODES;
 
-    private static Map<Integer, HttpStatus> buildStatusCodeMap()
-    {
-        ImmutableMap.Builder<Integer, HttpStatus> map = ImmutableMap.builder();
-        for (HttpStatus status : values()) {
-            map.put(status.code(), status);
+    static {
+        HttpStatus[] statuses = values();
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (HttpStatus status : statuses) {
+            min = Math.min(min, status.code());
+            max = Math.max(max, status.code());
         }
-        return map.build();
+        MIN_STATUS_CODE = min;
+        HTTP_STATUS_CODES = new HttpStatus[max - min + 1];
+        for (HttpStatus status : statuses) {
+            HTTP_STATUS_CODES[status.code() - min] = status;
+        }
     }
 
     public static HttpStatus fromStatusCode(int statusCode)
     {
-        return httpStatusCodes.get(statusCode);
+        if (statusCode < MIN_STATUS_CODE) {
+            return null;
+        }
+        int index = statusCode - MIN_STATUS_CODE;
+        if (index >= HTTP_STATUS_CODES.length) {
+            return null;
+        }
+        return HTTP_STATUS_CODES[index];
     }
 
     public static Family familyForStatusCode(int code)
