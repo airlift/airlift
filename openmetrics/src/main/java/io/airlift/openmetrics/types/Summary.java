@@ -41,11 +41,13 @@ public record Summary(String metricName, Long count, Double sum, Double created,
                 snapshot.avg() * snapshot.count(),
                 null,
                 ImmutableMap.<Double, Double>builder()
+                        .put(0.0, snapshot.min())
                         .put(0.5, snapshot.p50())
                         .put(0.75, snapshot.p75())
                         .put(0.9, snapshot.p90())
                         .put(0.95, snapshot.p95())
                         .put(0.99, snapshot.p99())
+                        .put(1.0, snapshot.max())
                         .build(),
                 labels,
                 help);
@@ -60,6 +62,7 @@ public record Summary(String metricName, Long count, Double sum, Double created,
                 snapshot.total(),
                 null,
                 ImmutableMap.<Double, Double>builder()
+                        .put(0.0, snapshot.min())
                         .put(0.01, snapshot.p01())
                         .put(0.05, snapshot.p05())
                         .put(0.10, snapshot.p10())
@@ -69,6 +72,7 @@ public record Summary(String metricName, Long count, Double sum, Double created,
                         .put(0.9, snapshot.p90())
                         .put(0.95, snapshot.p95())
                         .put(0.99, snapshot.p99())
+                        .put(1.0, snapshot.max())
                         .build(),
                 labels,
                 help);
