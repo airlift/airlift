@@ -171,8 +171,11 @@ public class TestOpenMetricsCollector
     {
         TestingTicker ticker = new TestingTicker();
         TimeDistribution timeDistribution = new TimeDistribution(ticker);
-        timeDistribution.add(100);
-        timeDistribution.add(200);
+        timeDistribution.add(SECONDS.toNanos(1));
+        for (int i = 0; i < 200; i++) {
+            timeDistribution.add(SECONDS.toNanos(2));
+        }
+        timeDistribution.add(SECONDS.toNanos(10));
         ticker.increment(1, SECONDS);
         timeDistribution.getCount();
 
@@ -181,7 +184,11 @@ public class TestOpenMetricsCollector
         assertThat(metric).isPresent();
         assertThat(metric.orElseThrow()).isInstanceOfSatisfying(Summary.class, summary -> {
             assertThat(summary.metricName()).isEqualTo("metric_name");
-            assertThat(summary.count()).isEqualTo(2);
+            assertThat(summary.count()).isEqualTo(202);
+            assertThat(summary.quantiles())
+                    .containsEntry(0.0, 1.0)
+                    .containsEntry(0.99, timeDistribution.getP99())
+                    .containsEntry(1.0, 10.0);
             assertThat(summary.labels()).isEqualTo(LABELS);
             assertThat(summary.help()).isEqualTo("metric help");
         });
@@ -192,6 +199,7 @@ public class TestOpenMetricsCollector
     {
         Distribution distribution = new Distribution();
         distribution.add(100);
+        distribution.add(150, 200);
         distribution.add(200);
 
         Optional<Metric> metric = OpenMetricsCollector.toOpenMetric(new Attribute(List.of("metric_name"), distribution, "metric help"), LABELS);
@@ -199,9 +207,12 @@ public class TestOpenMetricsCollector
         assertThat(metric).isPresent();
         assertThat(metric.orElseThrow()).isInstanceOfSatisfying(Summary.class, summary -> {
             assertThat(summary.metricName()).isEqualTo("metric_name");
-            assertThat(summary.count()).isEqualTo(2);
-            assertThat(summary.sum()).isEqualTo(300);
-            assertThat(summary.quantiles()).containsKeys(0.01, 0.5, 0.99);
+            assertThat(summary.count()).isEqualTo(202);
+            assertThat(summary.sum()).isEqualTo(30_300);
+            assertThat(summary.quantiles())
+                    .containsEntry(0.0, 100.0)
+                    .containsKeys(0.01, 0.5, 0.99)
+                    .containsEntry(1.0, 200.0);
             assertThat(summary.labels()).isEqualTo(LABELS);
             assertThat(summary.help()).isEqualTo("metric help");
         });
