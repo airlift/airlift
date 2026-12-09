@@ -2,6 +2,7 @@ package io.airlift.stats;
 
 import io.airlift.stats.DistributionStat.DistributionStatSnapshot;
 import io.airlift.stats.ExponentialHistogram.ExponentialHistogramSnapshot;
+import io.airlift.testing.TestingTicker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,7 +34,7 @@ class TestDistributionStat
     @Test
     public void testAirliftBackendCreatesAllWindows()
     {
-        DistributionStat stat = new DistributionStat();
+        DistributionStat stat = new DistributionStat(new TestingTicker());
 
         stat.add(1);
         stat.add(2, 3);

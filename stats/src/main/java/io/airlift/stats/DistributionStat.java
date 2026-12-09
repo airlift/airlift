@@ -1,5 +1,6 @@
 package io.airlift.stats;
 
+import com.google.common.base.Ticker;
 import io.airlift.stats.Distribution.DistributionSnapshot;
 import io.airlift.stats.ExponentialHistogram.ExponentialHistogramSnapshot;
 import jakarta.annotation.Nullable;
@@ -8,6 +9,7 @@ import org.weakref.jmx.Nested;
 
 import java.util.Optional;
 
+import static com.google.common.base.Ticker.systemTicker;
 import static io.airlift.stats.StatsBackend.AIRLIFT;
 import static java.util.Objects.requireNonNull;
 
@@ -23,17 +25,22 @@ public class DistributionStat
 
     public DistributionStat()
     {
+        this(systemTicker());
+    }
+
+    DistributionStat(Ticker ticker)
+    {
         if (StatsBackendFactory.getBackend() == AIRLIFT) {
-            oneMinute = new Distribution(DecayConfig.oneMinute());
-            fiveMinutes = new Distribution(DecayConfig.fiveMinutes());
-            fifteenMinutes = new Distribution(DecayConfig.fifteenMinutes());
+            oneMinute = new Distribution(DecayConfig.oneMinute(ticker));
+            fiveMinutes = new Distribution(DecayConfig.fiveMinutes(ticker));
+            fifteenMinutes = new Distribution(DecayConfig.fifteenMinutes(ticker));
         }
         else {
             oneMinute = null;
             fiveMinutes = null;
             fifteenMinutes = null;
         }
-        allTime = new Distribution();
+        allTime = new Distribution(ticker);
     }
 
     public void add(long value)
