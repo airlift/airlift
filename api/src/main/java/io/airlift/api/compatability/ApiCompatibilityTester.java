@@ -96,8 +96,13 @@ public final class ApiCompatibilityTester
 
     public void test(ModelServices modelServices)
     {
+        test(modelServices, _ -> System.exit(1));
+    }
+
+    public void test(ModelServices modelServices, Consumer<List<String>> errorHandler)
+    {
         boolean newFileCreationEnabled = Boolean.getBoolean(newFileCreationPropertyName);
-        test(modelServices, newFileCreationEnabled, _ -> System.exit(1));
+        test(modelServices, newFileCreationEnabled, errorHandler);
     }
 
     public void test(ModelServices modelServices, boolean newFileCreationEnabled, Consumer<List<String>> errorHandler)
