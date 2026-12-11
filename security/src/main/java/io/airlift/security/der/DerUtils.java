@@ -41,6 +41,8 @@ public final class DerUtils
 {
     private static final DateTimeFormatter UTC_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyMMddHHmmssX")
             .withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter GENERALIZED_TIME_FORMATTER = DateTimeFormatter.ofPattern("uuuuMMddHHmmssX")
+            .withZone(ZoneOffset.UTC);
 
     public static final int SEQUENCE_TAG = 0x30;
     public static final int BOOLEAN_TAG = 0x01;
@@ -50,6 +52,7 @@ public final class DerUtils
     public static final int NULL_TAG = 0x05;
     public static final int OBJECT_IDENTIFIER_TAG = 0x06;
     public static final int UTC_TIME_TAG = 0x17;
+    public static final int GENERALIZED_TIME_TAG = 0x18;
 
     private DerUtils() {}
 
@@ -165,6 +168,26 @@ public final class DerUtils
     }
 
     /**
+     * Decodes an octet string.
+     */
+    public static byte[] decodeOctetString(byte[] octetString)
+    {
+        requireNonNull(octetString, "octetString is null");
+        int index = 0;
+
+        // check tag
+        checkArgument(octetString.length >= 2 && octetString[0] == OCTET_STRING_TAG, "Expected octet string tag");
+        index++;
+
+        // read length
+        int length = decodeLength(octetString, index);
+        index += encodedLengthSize(length);
+        checkArgument(octetString.length - index == length, "Invalid octet string");
+
+        return Arrays.copyOfRange(octetString, index, index + length);
+    }
+
+    /**
      * Encodes an octet string.
      */
     public static byte[] encodeUtcTime(String value)
@@ -179,6 +202,18 @@ public final class DerUtils
     {
         String utcTime = UTC_TIME_FORMATTER.format(value);
         return encodeTag(UTC_TIME_TAG, utcTime.getBytes(UTF_8));
+    }
+
+    /**
+     * Encodes a GeneralizedTime value in UTC.
+     */
+    public static byte[] encodeGeneralizedTime(Instant value)
+    {
+        requireNonNull(value, "value is null");
+        int year = value.atZone(ZoneOffset.UTC).getYear();
+        checkArgument(year >= 0 && year <= 9999, "Year out of range for GeneralizedTime: %s", year);
+        String generalizedTime = GENERALIZED_TIME_FORMATTER.format(value);
+        return encodeTag(GENERALIZED_TIME_TAG, generalizedTime.getBytes(UTF_8));
     }
 
     /**
@@ -215,6 +250,7 @@ public final class DerUtils
 
     static int decodeLength(byte[] buffer, int offset)
     {
+        checkArgument(offset >= 0 && offset < buffer.length, "Truncated DER length");
         int firstByte = buffer[offset] & 0xFF;
         checkArgument(firstByte != 0x80, "Indefinite lengths not supported in DER");
         checkArgument(firstByte != 0xFF, "Invalid length first byte 0xFF");
@@ -223,12 +259,15 @@ public final class DerUtils
         }
 
         int numberOfBytes = firstByte & 0x7F;
-        checkArgument(numberOfBytes <= 4);
+        checkArgument(numberOfBytes <= 4, "DER length exceeds 4 bytes");
+        checkArgument(numberOfBytes <= buffer.length - offset - 1, "Truncated DER length");
 
         int length = 0;
         for (int i = 0; i < numberOfBytes; i++) {
             length = (length << 8) | (buffer[offset + 1 + i] & 0xFF);
         }
+        checkArgument(length >= 128, "Non-minimal DER length");
+        checkArgument(encodedLengthSize(length) == 1 + numberOfBytes, "Non-minimal DER length");
         return length;
     }
 
