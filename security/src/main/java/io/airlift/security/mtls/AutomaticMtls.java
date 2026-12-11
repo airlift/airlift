@@ -1,11 +1,16 @@
 package io.airlift.security.mtls;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheLoader;
+import com.google.common.cache.LoadingCache;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import io.airlift.node.AddressToHostname;
 import io.airlift.security.cert.CertificateBuilder;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -38,7 +43,29 @@ import static javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm;
 
 public final class AutomaticMtls
 {
+    // Compatibility contract: peers with the same shared secret and common name must derive
+    // identical keys independently. Any change to the derived key breaks mTLS compatibility
+    // with nodes running a previous derivation; bumping the salt version marks a new
+    // derivation but does not preserve compatibility.
+    private static final String KEY_DERIVATION_SALT_PREFIX = "io.airlift.security.mtls.v2:";
+    private static final int KEY_DERIVATION_ITERATIONS = 600_000;
+    private static final int KEY_DERIVATION_KEY_LENGTH_BITS = 256;
+
+    // Key derivation is deterministic but expensive (PBKDF2 work factor), so cache per process
+    private static final LoadingCache<KeyPairCacheKey, KeyPair> KEY_PAIR_CACHE = CacheBuilder.newBuilder()
+            .maximumSize(256)
+            .build(CacheLoader.from(key -> deriveKeyPair(key.sharedSecret(), key.commonName())));
+
     private AutomaticMtls() {}
+
+    private record KeyPairCacheKey(String sharedSecret, String commonName)
+    {
+        @Override
+        public String toString()
+        {
+            return "KeyPairCacheKey[commonName=" + commonName + "]";
+        }
+    }
 
     @CanIgnoreReturnValue
     public static X509Certificate addCertificateAndKeyForCurrentNode(String sharedSecret, String commonName, KeyStore keyStore, String keyStorePassword)
@@ -64,7 +91,7 @@ public final class AutomaticMtls
     static X509Certificate addCertificateToKeyStore(String sharedSecret, String commonName, X509Certificate certificate, KeyStore keyStore, String keyStorePassword)
     {
         try {
-            KeyPair keyPair = fromSharedSecret(sharedSecret);
+            KeyPair keyPair = fromSharedSecret(sharedSecret, commonName);
             char[] password = keyStorePassword == null ? new char[0] : keyStorePassword.toCharArray();
             keyStore.setKeyEntry(commonName, keyPair.getPrivate(), password, new Certificate[] {certificate});
             return certificate;
@@ -90,7 +117,7 @@ public final class AutomaticMtls
     public static X509TrustManager createTrustManager(String sharedSecret, String commonName)
     {
         try {
-            KeyPair keyPair = fromSharedSecret(sharedSecret);
+            KeyPair keyPair = fromSharedSecret(sharedSecret, commonName);
             return new SingleCertificateTrustManager(keyPair.getPublic(), commonName);
         }
         catch (Exception e) {
@@ -127,10 +154,24 @@ public final class AutomaticMtls
         return list.build();
     }
 
-    private static KeyPair fromSharedSecret(String sharedSecret)
+    private static KeyPair fromSharedSecret(String sharedSecret, String commonName)
+    {
+        return KEY_PAIR_CACHE.getUnchecked(new KeyPairCacheKey(sharedSecret, commonName));
+    }
+
+    @VisibleForTesting
+    static KeyPair deriveKeyPair(String sharedSecret, String commonName)
     {
         try {
-            byte[] seed = sharedSecret.getBytes(UTF_8);
+            PBEKeySpec keySpec = new PBEKeySpec(
+                    sharedSecret.toCharArray(),
+                    (KEY_DERIVATION_SALT_PREFIX + commonName).getBytes(UTF_8),
+                    KEY_DERIVATION_ITERATIONS,
+                    KEY_DERIVATION_KEY_LENGTH_BITS);
+            byte[] seed = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(keySpec)
+                    .getEncoded();
+
             // Explicitly pin SUN/SunEC so deterministic key derivation is unaffected by higher-priority JCA providers (e.g. ACCP) that ignore caller-supplied SecureRandom
             SecureRandom secureRandom = SecureRandom.getInstance("SHA1PRNG", "SUN");
             secureRandom.setSeed(seed);
@@ -147,7 +188,7 @@ public final class AutomaticMtls
     @VisibleForTesting
     static CertificateBuilder certificateBuilder(String sharedSecret, String commonName)
     {
-        KeyPair keyPair = fromSharedSecret(sharedSecret);
+        KeyPair keyPair = fromSharedSecret(sharedSecret, commonName);
         Instant notBefore = Instant.now().truncatedTo(DAYS);
         Instant notAfter = notBefore.atZone(UTC).plusYears(10).toInstant();
         X500Principal subject = certificateSubject(commonName);

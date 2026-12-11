@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
+import javax.security.auth.x500.X500Principal;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -31,10 +32,12 @@ import java.security.cert.X509Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.List;
 
+import static com.google.common.io.BaseEncoding.base16;
 import static io.airlift.security.mtls.AutomaticMtls.addCertificateAndKeyForCurrentNode;
 import static io.airlift.security.mtls.AutomaticMtls.addCertificateToKeyStore;
 import static io.airlift.security.mtls.AutomaticMtls.certificateBuilder;
 import static io.airlift.security.mtls.AutomaticMtls.createSSLContext;
+import static io.airlift.security.mtls.AutomaticMtls.deriveKeyPair;
 import static io.airlift.security.mtls.AutomaticMtls.inMemoryKeyStore;
 import static java.net.http.HttpResponse.BodyHandlers.discarding;
 import static java.net.http.HttpResponse.BodyHandlers.ofString;
@@ -45,6 +48,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TestAutomaticMtls
 {
     private static final String KEYSTORE_PASSWORD = "123456";
+
+    @Test
+    public void testKeyDerivationIsStable()
+            throws GeneralSecurityException
+    {
+        // Pins the derived public key so any change to the derivation fails here
+        X509Certificate certificate = certificateBuilder("test-shared-secret", "test-common-name").buildSelfSigned();
+        assertThat(base16().lowerCase().encode(certificate.getPublicKey().getEncoded()))
+                .isEqualTo("3059301306072a8648ce3d020106082a8648ce3d0301070342000499bffd6cd783605d4766fb8ac4443d5efad60dc0af213b06d955f7e32c0cc92d8a058b1e3c923220da040419c5b4f98737e1bf1185d02b5da0168adc90e035bb");
+    }
 
     @Test
     public void testTrustManager()
@@ -61,18 +74,25 @@ class TestAutomaticMtls
                 .isInstanceOf(SecurityException.class)
                 .hasMessageContaining("Peer cert public key doesn't match trusted key");
 
+        // the common name is part of the key derivation, so a different common name fails the key check
         assertThatThrownBy(() -> checkCertificate(certificate, "sharedSecret", "wrongCommonName"))
                 .isInstanceOf(SecurityException.class)
-                .hasMessageContaining("Peer certificate subject 'CN=commonName' does not match expected subject: 'CN=wrongCommonName'");
+                .hasMessageContaining("Peer cert public key doesn't match trusted key");
+
+        X509Certificate wrongSubjectCertificate = certificateBuilder("sharedSecret", "commonName")
+                .setSubject(new X500Principal("CN=wrongCommonName"))
+                .buildSelfSigned();
+
+        assertThatThrownBy(() -> checkCertificate(wrongSubjectCertificate, "sharedSecret", "commonName"))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("Peer certificate subject 'CN=wrongCommonName' does not match expected subject: 'CN=commonName'");
     }
 
     @Test
     public void testDeterministicKeyDerivationWithHigherPriorityEcProvider()
             throws Exception
     {
-        X509Certificate baselineCert = certificateBuilder("sharedSecret", "commonName")
-                .addSanDnsNames(List.of("localhost"))
-                .buildSelfSigned();
+        KeyPair baselineKeyPair = deriveKeyPair("sharedSecret", "commonName");
 
         // Register a higher-priority EC KeyPairGenerator provider (like ACCP) that ignores caller-supplied SecureRandom
         Provider provider = new NonDeterministicEcProvider();
@@ -81,13 +101,12 @@ class TestAutomaticMtls
             assertThat(KeyPairGenerator.getInstance("EC").getProvider().getName())
                     .isEqualTo("NonDeterministicEcTestProvider");
 
-            X509Certificate certWithOverride = certificateBuilder("sharedSecret", "commonName")
-                    .addSanDnsNames(List.of("localhost"))
-                    .buildSelfSigned();
+            KeyPair keyPairWithOverride = deriveKeyPair("sharedSecret", "commonName");
 
-            assertThat(certWithOverride.getPublicKey().getEncoded())
-                    .isEqualTo(baselineCert.getPublicKey().getEncoded());
-            checkCertificate(certWithOverride, "sharedSecret", "commonName");
+            assertThat(keyPairWithOverride.getPublic().getEncoded())
+                    .isEqualTo(baselineKeyPair.getPublic().getEncoded());
+            assertThat(keyPairWithOverride.getPrivate().getEncoded())
+                    .isEqualTo(baselineKeyPair.getPrivate().getEncoded());
         }
         finally {
             Security.removeProvider(provider.getName());
