@@ -6,6 +6,8 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import io.airlift.node.AddressToHostname;
 import io.airlift.security.cert.CertificateBuilder;
 
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -61,6 +63,12 @@ public final class AutomaticMtls
 
     private static final String CURVE_NAME = "secp256r1";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    // The CA key pair must be byte-for-byte identical on every node, so the derivation parameters are
+    // fixed constants (never configuration): two nodes deriving different CA keys could not trust each
+    // other. The "v1" tag versions the Ed25519 seed derivation scheme; bump it if the algorithm changes.
+    private static final String KDF_SALT_PREFIX = "airlift-automatic-mtls-v1:";
+    private static final int KDF_ITERATIONS = 600_000; // OWASP 2023 floor for PBKDF2-HMAC-SHA256
 
     private AutomaticMtls() {}
 
@@ -317,20 +325,36 @@ public final class AutomaticMtls
 
     /**
      * Deterministically derives the environment's CA key pair from the shared secret so that every
-     * node derives the same CA.
+     * node derives the same CA. The secret is stretched through a salted, high-iteration KDF: a
+     * captured certificate lets an attacker verify a guessed secret offline, so without stretching a
+     * weak secret could be brute-forced cheaply. The salt is per environment so that work cannot be
+     * amortized across environments. The output is an RFC 8032 Ed25519 private seed; SunEC performs
+     * the public-key derivation, with runtime checks that reject changes to its seed handling or the
+     * RFC 8032 section 7.1 test vector. No secret-dependent EC arithmetic is implemented here.
      */
-    private static KeyPair deriveCaKeyPair(String sharedSecret, String environment)
+    @VisibleForTesting
+    static KeyPair deriveCaKeyPair(String sharedSecret, String environment)
     {
         validateSharedSecret(sharedSecret);
         try {
-            byte[] seed = sharedSecret.getBytes(UTF_8);
-            // Explicitly pin SUN/SunEC so deterministic key derivation is unaffected by higher-priority JCA providers (e.g. ACCP) that ignore caller-supplied SecureRandom
-            SecureRandom secureRandom = SecureRandom.getInstance("SHA1PRNG", "SUN");
-            secureRandom.setSeed(seed);
-
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", "SunEC");
-            generator.initialize(new ECGenParameterSpec(CURVE_NAME), secureRandom);
-            return generator.generateKeyPair();
+            byte[] salt = (KDF_SALT_PREFIX + environment).getBytes(UTF_8);
+            char[] password = sharedSecret.toCharArray();
+            PBEKeySpec keySpec = new PBEKeySpec(password, salt, KDF_ITERATIONS, 256);
+            try {
+                byte[] seed = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256", "SunJCE")
+                        .generateSecret(keySpec)
+                        .getEncoded();
+                try {
+                    return DeterministicEd25519.generateKeyPair(seed);
+                }
+                finally {
+                    Arrays.fill(seed, (byte) 0);
+                }
+            }
+            finally {
+                keySpec.clearPassword();
+                Arrays.fill(password, '\0');
+            }
         }
         catch (Exception e) {
             throwIfUnchecked(e);

@@ -9,6 +9,9 @@ import com.sun.net.httpserver.HttpsServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.SecretKeyFactorySpi;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
@@ -36,8 +39,11 @@ import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.EdECPublicKey;
 import java.security.spec.AlgorithmParameterSpec;
+import java.security.spec.KeySpec;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 
 import static com.google.common.base.Throwables.getCausalChain;
@@ -47,6 +53,7 @@ import static io.airlift.security.mtls.AutomaticMtls.addNodeCertificateAndKey;
 import static io.airlift.security.mtls.AutomaticMtls.caCertificate;
 import static io.airlift.security.mtls.AutomaticMtls.createSSLContext;
 import static io.airlift.security.mtls.AutomaticMtls.createTrustManager;
+import static io.airlift.security.mtls.AutomaticMtls.deriveCaKeyPair;
 import static io.airlift.security.mtls.AutomaticMtls.inMemoryKeyStore;
 import static java.net.http.HttpResponse.BodyHandlers.discarding;
 import static java.net.http.HttpResponse.BodyHandlers.ofString;
@@ -61,6 +68,29 @@ class TestAutomaticMtls
     private static final String WRONG_SHARED_SECRET = "wrong-secret-value-with-enough-entropy-0123456789";
     private static final String ENVIRONMENT = "test";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+
+    @Test
+    public void testCaDerivationIsDeterministicAndBoundToEnvironment()
+            throws Exception
+    {
+        // Same secret + same environment must always derive the same CA public key: independently
+        // started nodes derive the same CA and therefore trust each other. This is also a "known
+        // answer" vector that fails if the derivation algorithm silently changes.
+        // Independently checked with OpenSSL:
+        //   (printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; \
+        //     openssl kdf -keylen 32 -kdfopt digest:SHA256 \
+        //       -kdfopt pass:shared-secret-value-with-enough-entropy-0123456789 \
+        //       -kdfopt salt:airlift-automatic-mtls-v1:test-environment \
+        //       -kdfopt iter:600000 -binary PBKDF2) \
+        //   | openssl pkey -inform DER -pubout -outform DER | xxd -p -c 0
+        String expectedCaPublicKey = "302a300506032b6570032100d88a69b31aca57df4bc6ccd9b7883119f42544744b7fb8c91e7a0e4d17812967";
+        assertThat(caPublicKeyHex(SHARED_SECRET, "test-environment"))
+                .isEqualTo(expectedCaPublicKey);
+
+        // A different environment (used as the KDF salt) must derive a different CA.
+        assertThat(caPublicKeyHex(SHARED_SECRET, "other-environment"))
+                .isNotEqualTo(expectedCaPublicKey);
+    }
 
     @Test
     public void testShortSharedSecretIsRejected()
@@ -121,9 +151,10 @@ class TestAutomaticMtls
 
         // The leaf is issued by the CA derived from the same secret...
         X509Certificate ca = caCertificate(SHARED_SECRET, ENVIRONMENT);
-        assertThat(ca.getPublicKey()).isInstanceOf(ECPublicKey.class);
+        assertThat(ca.getPublicKey()).isInstanceOf(EdECPublicKey.class);
         assertThat(ca.getBasicConstraints()).isNotEqualTo(-1);
         assertThat(leaf.getPublicKey()).isInstanceOf(ECPublicKey.class);
+        assertThat(leaf.getSigAlgName()).isEqualTo("Ed25519");
         assertThat(leaf.getBasicConstraints()).isEqualTo(-1);
         ca.verify(ca.getPublicKey());
         leaf.verify(ca.getPublicKey());
@@ -184,56 +215,84 @@ class TestAutomaticMtls
     }
 
     @Test
-    public void testDeterministicKeyDerivationWithHigherPriorityEcProvider()
+    public void testDeterministicKeyDerivationWithHigherPriorityProviders()
             throws Exception
     {
-        // Register a higher-priority EC KeyPairGenerator provider (like ACCP) that ignores caller-supplied SecureRandom
-        Provider provider = new NonDeterministicEcProvider();
+        // Register a higher-priority provider overriding Ed25519 and PBKDF2WithHmacSHA256.
+        // Use a dedicated environment so the static cache does not bypass derivation.
+        String environment = "provider-override-environment";
+        Provider provider = new FailingDerivationProvider();
         Security.insertProviderAt(provider, 1);
         PublicKey caKeyWithOverride;
         try {
-            assertThat(KeyPairGenerator.getInstance("EC").getProvider().getName())
-                    .isEqualTo("NonDeterministicEcTestProvider");
+            assertThat(KeyPairGenerator.getInstance("Ed25519").getProvider().getName())
+                    .isEqualTo("FailingDerivationTestProvider");
+            assertThat(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").getProvider().getName())
+                    .isEqualTo("FailingDerivationTestProvider");
 
-            caKeyWithOverride = caCertificate(SHARED_SECRET, ENVIRONMENT).getPublicKey();
+            caKeyWithOverride = caCertificate(SHARED_SECRET, environment).getPublicKey();
         }
         finally {
             Security.removeProvider(provider.getName());
         }
 
+        // Compare against an uncached derivation without the override provider installed.
         assertThat(caKeyWithOverride.getEncoded())
-                .isEqualTo(caCertificate(SHARED_SECRET, ENVIRONMENT).getPublicKey().getEncoded());
+                .isEqualTo(deriveCaKeyPair(SHARED_SECRET, environment).getPublic().getEncoded());
     }
 
-    private static class NonDeterministicEcProvider
+    private static class FailingDerivationProvider
             extends Provider
     {
-        private NonDeterministicEcProvider()
+        private FailingDerivationProvider()
         {
-            super("NonDeterministicEcTestProvider", "1.0", "test");
-            putService(new Service(this, "KeyPairGenerator", "EC", NonDeterministicEcKeyPairGenerator.class.getName(), null, null));
+            super("FailingDerivationTestProvider", "1.0", "test");
+            putService(new Service(this, "KeyPairGenerator", "Ed25519", FailingKeyPairGenerator.class.getName(), null, null));
+            putService(new Service(this, "SecretKeyFactory", "PBKDF2WithHmacSHA256", FailingSecretKeyFactory.class.getName(), null, null));
         }
     }
 
-    public static class NonDeterministicEcKeyPairGenerator
+    public static class FailingKeyPairGenerator
             extends KeyPairGeneratorSpi
     {
         @Override
         public void initialize(int keysize, SecureRandom random)
         {
-            throw new AssertionError("AutomaticMtls must not use non-SunEC EC KeyPairGenerator");
+            throw new AssertionError("AutomaticMtls must pin SunEC for Ed25519 KeyPairGenerator");
         }
 
         @Override
         public void initialize(AlgorithmParameterSpec params, SecureRandom random)
         {
-            throw new AssertionError("AutomaticMtls must not use non-SunEC EC KeyPairGenerator");
+            throw new AssertionError("AutomaticMtls must pin SunEC for Ed25519 KeyPairGenerator");
         }
 
         @Override
         public KeyPair generateKeyPair()
         {
-            throw new AssertionError("AutomaticMtls must not use non-SunEC EC KeyPairGenerator");
+            throw new AssertionError("AutomaticMtls must pin SunEC for Ed25519 KeyPairGenerator");
+        }
+    }
+
+    public static class FailingSecretKeyFactory
+            extends SecretKeyFactorySpi
+    {
+        @Override
+        protected SecretKey engineGenerateSecret(KeySpec keySpec)
+        {
+            throw new AssertionError("AutomaticMtls must pin SunJCE for PBKDF2WithHmacSHA256");
+        }
+
+        @Override
+        protected KeySpec engineGetKeySpec(SecretKey key, Class<?> keySpec)
+        {
+            throw new AssertionError("AutomaticMtls must pin SunJCE for PBKDF2WithHmacSHA256");
+        }
+
+        @Override
+        protected SecretKey engineTranslateKey(SecretKey key)
+        {
+            throw new AssertionError("AutomaticMtls must pin SunJCE for PBKDF2WithHmacSHA256");
         }
     }
 
@@ -328,6 +387,7 @@ class TestAutomaticMtls
 
             // A valid client identity must not bypass verification of the server's CA.
             assertServerAuthenticationRejected(createSSLContext(WRONG_SHARED_SECRET, ENVIRONMENT, clientKeyStore, KEYSTORE_PASSWORD), request);
+            assertServerAuthenticationRejected(createSSLContext(SHARED_SECRET, "other-environment", clientKeyStore, KEYSTORE_PASSWORD), request);
         }
         finally {
             server.stop(0);
@@ -351,6 +411,12 @@ class TestAutomaticMtls
                     .isInstanceOf(IOException.class)
                     .satisfies(e -> assertThat(getCausalChain(e)).anyMatch(SSLException.class::isInstance));
         }
+    }
+
+    private static String caPublicKeyHex(String sharedSecret, String environment)
+            throws Exception
+    {
+        return HexFormat.of().formatHex(caCertificate(sharedSecret, environment).getPublicKey().getEncoded());
     }
 
     private static class HelloWorldHandler
