@@ -121,6 +121,7 @@ import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 public class TestHttpServerProvider
 {
     private static final HeaderName X_PROTOCOL_HEADER = HeaderName.of("X-Protocol");
+    private static final String AUTOMATIC_HTTPS_SHARED_SECRET = "shared-secret-with-sufficient-entropy-1234";
 
     private HttpServer server;
     private File tempDir;
@@ -404,7 +405,7 @@ public class TestHttpServerProvider
                 .setKeystorePath(getResource("test.keystore.with.two.passwords").getPath())
                 .setKeystorePassword("airlift")
                 .setKeyManagerPassword("airliftkey")
-                .setAutomaticHttpsSharedSecret("shared-secret");
+                .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
 
         createAndStartServer();
         assertThat(server.getHttpConnectionStats()).isNull();
@@ -414,7 +415,7 @@ public class TestHttpServerProvider
                 .setHttp2Enabled(false)
                 .setTrustStorePath(getResource("test.truststore").getPath())
                 .setTrustStorePassword("airlift")
-                .setAutomaticHttpsSharedSecret("shared-secret");
+                .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
 
         try (JettyHttpClient httpClient = createJettyClient(http1ClientConfig)) {
             verifyHttps(httpClient, "localhost");
@@ -539,7 +540,7 @@ public class TestHttpServerProvider
                 .setHttpsEnabled(true);
         httpsConfig.setKeystorePath(getResource("clientcert-java/server.keystore").getPath())
                 .setKeystorePassword("airlift")
-                .setAutomaticHttpsSharedSecret("shared-secret");
+                .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
         clientCertificate = ClientCertificate.REQUIRED;
 
         createAndStartServer(createCertTestServlet());
@@ -549,7 +550,7 @@ public class TestHttpServerProvider
                 .setKeyStorePassword("airlift")
                 .setTrustStorePath(getResource("clientcert-java/client.truststore").getPath())
                 .setTrustStorePassword("airlift")
-                .setAutomaticHttpsSharedSecret("shared-secret");
+                .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
 
         assertClientCertificateRequest(clientConfig, "localhost");
         assertClientCertificateRequest(clientConfig, "127-0-0-1.ip");
@@ -826,7 +827,7 @@ public class TestHttpServerProvider
                     .setTrustStorePath(tempFile.file().getAbsolutePath())
                     .setTrustStorePassword("airlift")
                     .setTrustStoreType("BCFKS")
-                    .setAutomaticHttpsSharedSecret("shared-secret");
+                    .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
             clientCertificate = ClientCertificate.REQUIRED;
 
             createAndStartServer(createCertTestServlet());
@@ -836,7 +837,7 @@ public class TestHttpServerProvider
                     .setKeyStorePassword("airlift")
                     .setTrustStorePath(getResource("clientcert-java/client.truststore").getPath())
                     .setTrustStorePassword("airlift")
-                    .setAutomaticHttpsSharedSecret("shared-secret");
+                    .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
 
             assertClientCertificateRequest(clientConfig, "localhost");
         }

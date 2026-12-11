@@ -22,6 +22,7 @@ import io.airlift.configuration.testing.ConfigAssertions;
 import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +35,7 @@ import static io.airlift.http.client.HttpClientConfig.JAVAX_NET_SSL_KEY_STORE_PA
 import static io.airlift.http.client.HttpClientConfig.JAVAX_NET_SSL_TRUST_STORE;
 import static io.airlift.http.client.HttpClientConfig.JAVAX_NET_SSL_TRUST_STORE_PASSWORD;
 import static io.airlift.testing.ValidationAssertions.assertFailsValidation;
+import static io.airlift.testing.ValidationAssertions.assertValidates;
 import static io.airlift.units.DataSize.Unit.GIGABYTE;
 import static io.airlift.units.DataSize.Unit.KILOBYTE;
 import static io.airlift.units.DataSize.Unit.MEGABYTE;
@@ -130,7 +132,7 @@ public class TestHttpClientConfig
                 .put("http-client.secure-random-algorithm", "NativePRNG")
                 .put("http-client.https.included-cipher", "TLS_RSA_WITH_AES_128_CBC_SHA,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA")
                 .put("http-client.https.excluded-cipher", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA")
-                .put("http-client.https.automatic-shared-secret", "automatic-secret")
+                .put("http-client.https.automatic-shared-secret", "automatic-shared-secret-with-32-chars")
                 .put("http-client.key-store-path", "key-store")
                 .put("http-client.key-store-password", "key-store-password")
                 .put("http-client.trust-store-path", "trust-store")
@@ -191,7 +193,7 @@ public class TestHttpClientConfig
                 .setSecureRandomAlgorithm("NativePRNG")
                 .setHttpsIncludedCipherSuites("TLS_RSA_WITH_AES_128_CBC_SHA,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA")
                 .setHttpsExcludedCipherSuites("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA")
-                .setAutomaticHttpsSharedSecret("automatic-secret")
+                .setAutomaticHttpsSharedSecret("automatic-shared-secret-with-32-chars")
                 .setHttp2InitialSessionReceiveWindowSize(DataSize.of(7, MEGABYTE))
                 .setHttp2InitialStreamReceiveWindowSize(DataSize.of(7, MEGABYTE))
                 .setHttp2InputBufferSize(DataSize.of(1, MEGABYTE))
@@ -244,6 +246,8 @@ public class TestHttpClientConfig
         assertFailsValidation(new HttpClientConfig().setConnectTimeout(null), "connectTimeout", "must not be null", NotNull.class);
         assertFailsValidation(new HttpClientConfig().setRequestTimeout(null), "requestTimeout", "must not be null", NotNull.class);
         assertFailsValidation(new HttpClientConfig().setIdleTimeout(null), "idleTimeout", "must not be null", NotNull.class);
+        assertFailsValidation(new HttpClientConfig().setAutomaticHttpsSharedSecret("a".repeat(31)), "automaticHttpsSharedSecret", "size must be between 32 and 2147483647", Size.class);
+        assertValidates(new HttpClientConfig().setAutomaticHttpsSharedSecret("a".repeat(32)));
     }
 
     @Test

@@ -29,6 +29,8 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static io.airlift.security.cert.CertificateBuilder.certificateBuilder;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -37,6 +39,7 @@ import static java.time.ZoneOffset.UTC;
 import static java.time.temporal.ChronoUnit.DAYS;
 import static java.util.Collections.list;
 import static java.util.Locale.ROOT;
+import static java.util.Objects.requireNonNull;
 import static javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm;
 
 /**
@@ -54,6 +57,8 @@ import static javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm;
  */
 public final class AutomaticMtls
 {
+    public static final int MIN_SHARED_SECRET_LENGTH = 32;
+
     private static final String CURVE_NAME = "secp256r1";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -76,6 +81,7 @@ public final class AutomaticMtls
             return addNodeCertificateAndKey(sharedSecret, environment, keyStore, keyStorePassword, allLocalIpAddresses, ipAddressMappedNames);
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
@@ -107,6 +113,7 @@ public final class AutomaticMtls
             return leafCertificate;
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
@@ -121,6 +128,7 @@ public final class AutomaticMtls
             keyStore.setCertificateEntry(environment, caCertificate(sharedSecret, environment));
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
@@ -143,6 +151,7 @@ public final class AutomaticMtls
                     .orElseThrow(() -> new IllegalStateException("No X509TrustManager available"));
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
@@ -163,6 +172,7 @@ public final class AutomaticMtls
             return context;
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
@@ -294,12 +304,24 @@ public final class AutomaticMtls
         return list.build();
     }
 
+    private static void validateSharedSecret(String sharedSecret)
+    {
+        requireNonNull(sharedSecret, "sharedSecret is null");
+        checkArgument(sharedSecret.length() >= MIN_SHARED_SECRET_LENGTH,
+                "automatic HTTPS shared secret must be at least %s characters; use a randomly generated high-entropy value",
+                MIN_SHARED_SECRET_LENGTH);
+        // HMAC-SHA256 zero-pads keys shorter than 64 bytes, so a trailing NUL would derive the same CA key.
+        checkArgument(sharedSecret.indexOf('\0') < 0,
+                "automatic HTTPS shared secret must not contain NUL characters");
+    }
+
     /**
      * Deterministically derives the environment's CA key pair from the shared secret so that every
      * node derives the same CA.
      */
     private static KeyPair deriveCaKeyPair(String sharedSecret, String environment)
     {
+        validateSharedSecret(sharedSecret);
         try {
             byte[] seed = sharedSecret.getBytes(UTF_8);
             // Explicitly pin SUN/SunEC so deterministic key derivation is unaffected by higher-priority JCA providers (e.g. ACCP) that ignore caller-supplied SecureRandom
@@ -311,6 +333,7 @@ public final class AutomaticMtls
             return generator.generateKeyPair();
         }
         catch (Exception e) {
+            throwIfUnchecked(e);
             throw new RuntimeException(e);
         }
     }
