@@ -42,9 +42,11 @@ import java.util.List;
 
 import static com.google.common.base.Throwables.getCausalChain;
 import static io.airlift.security.mtls.AutomaticMtls.addCertificateAndKeyForCurrentNode;
+import static io.airlift.security.mtls.AutomaticMtls.addClientTrust;
 import static io.airlift.security.mtls.AutomaticMtls.addNodeCertificateAndKey;
 import static io.airlift.security.mtls.AutomaticMtls.caCertificate;
 import static io.airlift.security.mtls.AutomaticMtls.createSSLContext;
+import static io.airlift.security.mtls.AutomaticMtls.createTrustManager;
 import static io.airlift.security.mtls.AutomaticMtls.inMemoryKeyStore;
 import static java.net.http.HttpResponse.BodyHandlers.discarding;
 import static java.net.http.HttpResponse.BodyHandlers.ofString;
@@ -55,10 +57,60 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TestAutomaticMtls
 {
     private static final String KEYSTORE_PASSWORD = "123456";
-    private static final String SHARED_SECRET = "shared-secret";
-    private static final String WRONG_SHARED_SECRET = "wrong-secret";
+    private static final String SHARED_SECRET = "shared-secret-value-with-enough-entropy-0123456789";
+    private static final String WRONG_SHARED_SECRET = "wrong-secret-value-with-enough-entropy-0123456789";
     private static final String ENVIRONMENT = "test";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+
+    @Test
+    public void testShortSharedSecretIsRejected()
+            throws Exception
+    {
+        String tooShort = "a".repeat(31);
+        String minValid = "a".repeat(32);
+
+        // caCertificate does not catch, and the wrapping helpers must also surface the original
+        // IllegalArgumentException rather than re-wrapping it in a RuntimeException.
+        assertThatThrownBy(() -> caCertificate(tooShort, ENVIRONMENT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("automatic HTTPS shared secret must be at least 32 characters");
+
+        assertThatThrownBy(() -> addClientTrust(tooShort, inMemoryKeyStore(), ENVIRONMENT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("automatic HTTPS shared secret must be at least 32 characters");
+
+        assertThatThrownBy(() -> addCertificateAndKeyForCurrentNode(tooShort, ENVIRONMENT, inMemoryKeyStore(), KEYSTORE_PASSWORD))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("automatic HTTPS shared secret must be at least 32 characters");
+
+        assertThatThrownBy(() -> createTrustManager(tooShort, ENVIRONMENT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("automatic HTTPS shared secret must be at least 32 characters");
+
+        assertThatThrownBy(() -> createSSLContext(tooShort, ENVIRONMENT, inMemoryKeyStore(), KEYSTORE_PASSWORD))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("automatic HTTPS shared secret must be at least 32 characters");
+
+        // Boundary: 32 characters is accepted by all entry points.
+        assertThat(caCertificate(minValid, ENVIRONMENT)).isNotNull();
+        addClientTrust(minValid, inMemoryKeyStore(), ENVIRONMENT);
+        KeyStore keyStore = inMemoryKeyStore();
+        assertThat(addCertificateAndKeyForCurrentNode(minValid, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD)).isNotNull();
+        assertThat(createTrustManager(minValid, ENVIRONMENT)).isNotNull();
+        assertThat(createSSLContext(minValid, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD)).isNotNull();
+
+        // NUL characters must be rejected because HMAC-SHA256 zero-pads keys under 64 bytes.
+        String secretWithNul = minValid + "\0";
+        assertThatThrownBy(() -> caCertificate(secretWithNul, ENVIRONMENT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must not contain NUL characters");
+        assertThatThrownBy(() -> addClientTrust(secretWithNul, inMemoryKeyStore(), ENVIRONMENT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must not contain NUL characters");
+        assertThatThrownBy(() -> addCertificateAndKeyForCurrentNode(secretWithNul, ENVIRONMENT, inMemoryKeyStore(), KEYSTORE_PASSWORD))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must not contain NUL characters");
+    }
 
     @Test
     public void testLeafIsSignedByDerivedCa()

@@ -10,10 +10,12 @@ import io.airlift.units.Duration;
 import io.airlift.units.MinDuration;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 
 import java.util.List;
 
+import static io.airlift.security.mtls.AutomaticMtls.MIN_SHARED_SECRET_LENGTH;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.HOURS;
 import static java.util.concurrent.TimeUnit.MINUTES;
@@ -266,6 +268,7 @@ public class HttpsConfig
         return this;
     }
 
+    @Size(min = MIN_SHARED_SECRET_LENGTH)
     public String getAutomaticHttpsSharedSecret()
     {
         return automaticHttpsSharedSecret;
@@ -273,6 +276,7 @@ public class HttpsConfig
 
     @ConfigSecuritySensitive
     @Config("http-server.https.automatic-shared-secret")
+    @ConfigDescription("Shared secret for automatic HTTPS (must be at least 32 characters; use a randomly generated high-entropy value)")
     public HttpsConfig setAutomaticHttpsSharedSecret(String automaticHttpsSharedSecret)
     {
         this.automaticHttpsSharedSecret = automaticHttpsSharedSecret;

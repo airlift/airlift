@@ -34,10 +34,12 @@ import io.airlift.units.MinDuration;
 import jakarta.annotation.PostConstruct;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 import java.util.Optional;
 
+import static io.airlift.security.mtls.AutomaticMtls.MIN_SHARED_SECRET_LENGTH;
 import static io.airlift.units.DataSize.Unit.GIGABYTE;
 import static io.airlift.units.DataSize.Unit.KILOBYTE;
 import static io.airlift.units.DataSize.Unit.MEGABYTE;
@@ -495,6 +497,7 @@ public class HttpClientConfig
         return this;
     }
 
+    @Size(min = MIN_SHARED_SECRET_LENGTH)
     public String getAutomaticHttpsSharedSecret()
     {
         return automaticHttpsSharedSecret;
@@ -502,6 +505,7 @@ public class HttpClientConfig
 
     @ConfigSecuritySensitive
     @Config("http-client.https.automatic-shared-secret")
+    @ConfigDescription("Shared secret for automatic HTTPS (must be at least 32 characters; use a randomly generated high-entropy value)")
     public HttpClientConfig setAutomaticHttpsSharedSecret(String automaticHttpsSharedSecret)
     {
         this.automaticHttpsSharedSecret = automaticHttpsSharedSecret;

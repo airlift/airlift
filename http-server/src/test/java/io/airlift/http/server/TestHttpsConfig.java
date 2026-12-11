@@ -19,6 +19,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import io.airlift.units.Duration;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Size;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.Test;
 
@@ -82,7 +83,7 @@ public class TestHttpsConfig
                 .put("http-server.https.ssl-session-timeout", "7h")
                 .put("http-server.https.ssl-session-cache-size", "456")
                 .put("http-server.https.ssl-context.refresh-time", "10m")
-                .put("http-server.https.automatic-shared-secret", "automatic-secret")
+                .put("http-server.https.automatic-shared-secret", "automatic-shared-secret-with-32-chars")
                 .build();
 
         HttpsConfig expected = new HttpsConfig()
@@ -103,7 +104,7 @@ public class TestHttpsConfig
                 .setTrustStoreType("BCFKS")
                 .setSecureRandomAlgorithm("NativePRNG")
                 .setSslContextRefreshTime(new Duration(10, MINUTES))
-                .setAutomaticHttpsSharedSecret("automatic-secret");
+                .setAutomaticHttpsSharedSecret("automatic-shared-secret-with-32-chars");
 
         assertFullMapping(properties, expected);
     }
@@ -136,6 +137,17 @@ public class TestHttpsConfig
                 "httpsConfigurationValid",
                 "Keystore path or automatic HTTPS shared secret must be provided when HTTPS is enabled",
                 AssertTrue.class);
+
+        assertFailsValidation(
+                new HttpsConfig()
+                        .setAutomaticHttpsSharedSecret("a".repeat(31)),
+                "automaticHttpsSharedSecret",
+                "size must be between 32 and 2147483647",
+                Size.class);
+
+        assertValidates(
+                new HttpsConfig()
+                        .setAutomaticHttpsSharedSecret("a".repeat(32)));
     }
 
     private static List<String> getJettyDefaultExcludedCiphers()
