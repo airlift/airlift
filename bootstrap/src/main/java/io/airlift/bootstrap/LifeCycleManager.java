@@ -16,6 +16,7 @@
 package io.airlift.bootstrap;
 
 import io.airlift.log.Logger;
+import io.airlift.log.ShutdownLogManager.ShutdownResetDeferral;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.weakref.jmx.Managed;
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.common.base.Preconditions.checkState;
+import static io.airlift.log.ShutdownLogManager.deferShutdownReset;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -38,6 +40,8 @@ import static java.util.Objects.requireNonNull;
  */
 public final class LifeCycleManager
 {
+    private static final ShutdownResetDeferral NO_DEFERRAL = () -> {};
+
     private final String name;
     private final Logger log;
     private final AtomicReference<State> state = new AtomicReference<>(State.LATENT);
@@ -45,6 +49,7 @@ public final class LifeCycleManager
     private final Queue<Object> preDestroyInstances = new ConcurrentLinkedQueue<>();
     private final LifeCycleMethodsMap methodsMap;
     private final AtomicReference<Thread> shutdownHook = new AtomicReference<>();
+    private final AtomicReference<ShutdownResetDeferral> shutdownResetDeferral = new AtomicReference<>(NO_DEFERRAL);
 
     /**
      * Provides a mechanism to handle exceptions raised from {@link PreDestroy} methods in
@@ -117,9 +122,18 @@ public final class LifeCycleManager
             }
         }, "cleanup");
         shutdownHook.set(thread);
-        Runtime.getRuntime().addShutdownHook(thread);
-
+        // keep logging available to PreDestroy methods that run during JVM shutdown
+        shutdownResetDeferral.set(deferShutdownReset());
+        // publish STARTED before registering the hook, so a hook that runs right away stops the lifecycle
+        // and releases the deferral instead of skipping it
         state.set(State.STARTED);
+        try {
+            Runtime.getRuntime().addShutdownHook(thread);
+        }
+        catch (RuntimeException e) {
+            shutdownResetDeferral.getAndSet(NO_DEFERRAL).close();
+            throw e;
+        }
 
         if (!preDestroyInstances.isEmpty()) {
             log.debug("Lifecycle started with %d managed instance(s)", preDestroyInstances.size());
@@ -211,24 +225,33 @@ public final class LifeCycleManager
             return;
         }
 
+        // claim the deferral with the lifecycle, so a failing start() cannot release it while PreDestroy methods run
+        ShutdownResetDeferral deferral = shutdownResetDeferral.getAndSet(NO_DEFERRAL);
         Thread thread = shutdownHook.getAndSet(null);
         if (thread != null) {
             try {
                 Runtime.getRuntime().removeShutdownHook(thread);
+                // the JVM does not wait for a stop that began before shutdown, so logging must not wait for it either
+                deferral.close();
             }
             catch (IllegalStateException ignored) {
             }
         }
 
-        log.debug("Lifecycle '%s' stopping...", name);
+        try {
+            log.debug("Lifecycle '%s' stopping...", name);
 
-        for (Object obj : new ArrayList<>(preDestroyInstances).reversed()) {
-            stopInstance(obj, handler);
+            for (Object obj : new ArrayList<>(preDestroyInstances).reversed()) {
+                stopInstance(obj, handler);
+            }
+
+            state.set(State.STOPPED);
+            if (!preDestroyInstances.isEmpty()) {
+                log.debug("Lifecycle '%s' stopped with %d managed instance(s)", name, preDestroyInstances.size());
+            }
         }
-
-        state.set(State.STOPPED);
-        if (!preDestroyInstances.isEmpty()) {
-            log.debug("Lifecycle '%s' stopped with %d managed instance(s)", name, preDestroyInstances.size());
+        finally {
+            deferral.close();
         }
     }
 
