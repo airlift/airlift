@@ -126,3 +126,15 @@ to use in cloud native environments.
     }
   }
   ```
+
+### Logging During Shutdown
+
+The JDK removes the log handlers from its own shutdown hook, so messages that `@PreDestroy` methods
+log after a SIGTERM can be lost. To keep them, add this to the JVM options, for example in
+`jvm.config`:
+
+```
+-Djava.util.logging.manager=io.airlift.log.ShutdownLogManager
+```
+
+See [Lifecycle](ref_lifecycle.md) for what this covers.
