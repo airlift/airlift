@@ -7,33 +7,43 @@ import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsParameters;
 import com.sun.net.httpserver.HttpsServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.security.GeneralSecurityException;
+import java.net.http.HttpTimeoutException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyPairGeneratorSpi;
 import java.security.KeyStore;
 import java.security.Provider;
+import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.security.SignatureException;
+import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.ECPublicKey;
 import java.security.spec.AlgorithmParameterSpec;
+import java.time.Duration;
 import java.util.List;
 
+import static com.google.common.base.Throwables.getCausalChain;
 import static io.airlift.security.mtls.AutomaticMtls.addCertificateAndKeyForCurrentNode;
-import static io.airlift.security.mtls.AutomaticMtls.addCertificateToKeyStore;
-import static io.airlift.security.mtls.AutomaticMtls.certificateBuilder;
+import static io.airlift.security.mtls.AutomaticMtls.addNodeCertificateAndKey;
+import static io.airlift.security.mtls.AutomaticMtls.caCertificate;
 import static io.airlift.security.mtls.AutomaticMtls.createSSLContext;
 import static io.airlift.security.mtls.AutomaticMtls.inMemoryKeyStore;
 import static java.net.http.HttpResponse.BodyHandlers.discarding;
@@ -45,53 +55,102 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TestAutomaticMtls
 {
     private static final String KEYSTORE_PASSWORD = "123456";
+    private static final String SHARED_SECRET = "shared-secret";
+    private static final String WRONG_SHARED_SECRET = "wrong-secret";
+    private static final String ENVIRONMENT = "test";
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
     @Test
-    public void testTrustManager()
-            throws GeneralSecurityException
+    public void testLeafIsSignedByDerivedCa()
+            throws Exception
     {
-        X509Certificate certificate = certificateBuilder("sharedSecret", "commonName")
-                .addSanDnsNames(List.of("localhost"))
-                .buildSelfSigned();
+        KeyStore keyStore = inMemoryKeyStore();
+        X509Certificate leaf = addCertificateAndKeyForCurrentNode(SHARED_SECRET, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD);
 
-        // This should pass as the certificate is self-signed and matches the trust manager's expectations
-        checkCertificate(certificate, "sharedSecret", "commonName");
+        // The leaf is issued by the CA derived from the same secret...
+        X509Certificate ca = caCertificate(SHARED_SECRET, ENVIRONMENT);
+        assertThat(ca.getPublicKey()).isInstanceOf(ECPublicKey.class);
+        assertThat(ca.getBasicConstraints()).isNotEqualTo(-1);
+        assertThat(leaf.getPublicKey()).isInstanceOf(ECPublicKey.class);
+        assertThat(leaf.getBasicConstraints()).isEqualTo(-1);
+        ca.verify(ca.getPublicKey());
+        leaf.verify(ca.getPublicKey());
 
-        assertThatThrownBy(() -> checkCertificate(certificate, "wrongSharedSecret", "commonName"))
-                .isInstanceOf(SecurityException.class)
-                .hasMessageContaining("Peer cert public key doesn't match trusted key");
+        // ...but not by a CA derived from a different secret.
+        assertThatThrownBy(() -> leaf.verify(caCertificate(WRONG_SHARED_SECRET, ENVIRONMENT).getPublicKey()))
+                .isInstanceOf(SignatureException.class);
+    }
 
-        assertThatThrownBy(() -> checkCertificate(certificate, "sharedSecret", "wrongCommonName"))
-                .isInstanceOf(SecurityException.class)
-                .hasMessageContaining("Peer certificate subject 'CN=commonName' does not match expected subject: 'CN=wrongCommonName'");
+    @Test
+    public void testNullKeyManagerPasswordIsAccepted()
+    {
+        KeyStore keyStore = inMemoryKeyStore();
+        addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, keyStore, null, List.of(), List.of("client-address"));
+        assertThat(createSSLContext(SHARED_SECRET, ENVIRONMENT, keyStore, null)).isNotNull();
+    }
+
+    @Test
+    public void testOccupiedCaAliasUsesFreeAlias()
+            throws Exception
+    {
+        KeyStore keyStore = inMemoryKeyStore();
+        X509Certificate existingCert = addNodeCertificateAndKey(WRONG_SHARED_SECRET, "existing", keyStore, KEYSTORE_PASSWORD, List.of(), List.of("existing"));
+        String occupiedAlias = "airlift-automatic-mtls-ca-" + ENVIRONMENT;
+        keyStore.setKeyEntry(
+                occupiedAlias,
+                keyStore.getKey("existing", KEYSTORE_PASSWORD.toCharArray()),
+                KEYSTORE_PASSWORD.toCharArray(),
+                keyStore.getCertificateChain("existing"));
+
+        X509Certificate leaf = addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD, List.of(), List.of("node"));
+        X509Certificate expectedCa = caCertificate(SHARED_SECRET, ENVIRONMENT);
+        assertThat(keyStore.isKeyEntry(occupiedAlias)).isTrue();
+        assertThat(keyStore.getCertificate(occupiedAlias)).isEqualTo(existingCert);
+        assertThat(keyStore.isCertificateEntry(occupiedAlias + "-1")).isTrue();
+        X509Certificate storedCa = (X509Certificate) keyStore.getCertificate(occupiedAlias + "-1");
+        assertThat(storedCa.getSubjectX500Principal()).isEqualTo(expectedCa.getSubjectX500Principal());
+        assertThat(storedCa.getPublicKey()).isEqualTo(expectedCa.getPublicKey());
+        assertThat(keyStore.getCertificate(ENVIRONMENT)).isEqualTo(leaf);
+
+        // Re-running reuses the existing matching CA certificate entry instead of adding another alias.
+        addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD, List.of(), List.of("node"));
+        assertThat(keyStore.containsAlias(occupiedAlias + "-2")).isFalse();
+
+        // Rotating the secret on a reused keystore replaces the previous automatic CA entry rather than keeping both.
+        addNodeCertificateAndKey(WRONG_SHARED_SECRET, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD, List.of(), List.of("node"));
+        assertThat(keyStore.containsAlias(occupiedAlias + "-2")).isFalse();
+        X509Certificate rotatedCa = (X509Certificate) keyStore.getCertificate(occupiedAlias + "-1");
+        assertThat(rotatedCa.getPublicKey()).isEqualTo(caCertificate(WRONG_SHARED_SECRET, ENVIRONMENT).getPublicKey());
+
+        // If the colliding base alias is later removed, rotating again moves to the base alias and removes the stale suffixed entry.
+        keyStore.deleteEntry(occupiedAlias);
+        addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, keyStore, KEYSTORE_PASSWORD, List.of(), List.of("node"));
+        assertThat(keyStore.containsAlias(occupiedAlias + "-1")).isFalse();
+        assertThat(keyStore.isCertificateEntry(occupiedAlias)).isTrue();
+        assertThat(keyStore.getCertificate(occupiedAlias).getPublicKey())
+                .isEqualTo(caCertificate(SHARED_SECRET, ENVIRONMENT).getPublicKey());
     }
 
     @Test
     public void testDeterministicKeyDerivationWithHigherPriorityEcProvider()
             throws Exception
     {
-        X509Certificate baselineCert = certificateBuilder("sharedSecret", "commonName")
-                .addSanDnsNames(List.of("localhost"))
-                .buildSelfSigned();
-
         // Register a higher-priority EC KeyPairGenerator provider (like ACCP) that ignores caller-supplied SecureRandom
         Provider provider = new NonDeterministicEcProvider();
         Security.insertProviderAt(provider, 1);
+        PublicKey caKeyWithOverride;
         try {
             assertThat(KeyPairGenerator.getInstance("EC").getProvider().getName())
                     .isEqualTo("NonDeterministicEcTestProvider");
 
-            X509Certificate certWithOverride = certificateBuilder("sharedSecret", "commonName")
-                    .addSanDnsNames(List.of("localhost"))
-                    .buildSelfSigned();
-
-            assertThat(certWithOverride.getPublicKey().getEncoded())
-                    .isEqualTo(baselineCert.getPublicKey().getEncoded());
-            checkCertificate(certWithOverride, "sharedSecret", "commonName");
+            caKeyWithOverride = caCertificate(SHARED_SECRET, ENVIRONMENT).getPublicKey();
         }
         finally {
             Security.removeProvider(provider.getName());
         }
+
+        assertThat(caKeyWithOverride.getEncoded())
+                .isEqualTo(caCertificate(SHARED_SECRET, ENVIRONMENT).getPublicKey().getEncoded());
     }
 
     private static class NonDeterministicEcProvider
@@ -127,31 +186,45 @@ class TestAutomaticMtls
     }
 
     @Test
-    public void testMutualAuthentication()
+    @Timeout(30)
+    public void testMutualAuthenticationTls13()
             throws Exception
     {
+        assertMutualAuthentication("TLSv1.3");
+    }
+
+    @Test
+    @Timeout(30)
+    public void testMutualAuthenticationTls12()
+            throws Exception
+    {
+        assertMutualAuthentication("TLSv1.2");
+    }
+
+    private static void assertMutualAuthentication(String protocol)
+            throws Exception
+    {
+        InetAddress loopback = InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
+
         KeyStore serverKeyStore = inMemoryKeyStore();
-        X509Certificate serverCert = addCertificateAndKeyForCurrentNode("sharedSecret", "commonName", serverKeyStore, KEYSTORE_PASSWORD);
-        SSLContext serverSSLContext = createSSLContext("sharedSecret", "commonName", serverKeyStore, KEYSTORE_PASSWORD);
+        X509Certificate serverCert = addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, serverKeyStore, KEYSTORE_PASSWORD, List.of(loopback), List.of());
+        SSLContext serverSSLContext = createSSLContext(SHARED_SECRET, ENVIRONMENT, serverKeyStore, KEYSTORE_PASSWORD);
 
         KeyStore clientKeyStore = inMemoryKeyStore();
-        X509Certificate clientCert = certificateBuilder("sharedSecret", "commonName")
-                .addSanDnsNames(List.of("client-address"))
-                .buildSelfSigned();
+        X509Certificate clientCert = addNodeCertificateAndKey(SHARED_SECRET, ENVIRONMENT, clientKeyStore, KEYSTORE_PASSWORD, List.of(), List.of("client-address"));
+        SSLContext clientSSLContext = createSSLContext(SHARED_SECRET, ENVIRONMENT, clientKeyStore, KEYSTORE_PASSWORD);
 
-        addCertificateToKeyStore("sharedSecret", "commonName", clientCert, clientKeyStore, KEYSTORE_PASSWORD);
-        SSLContext clientSSLContext = createSSLContext("sharedSecret", "commonName", clientKeyStore, KEYSTORE_PASSWORD);
+        // Every node has its own randomly generated leaf key pair.
+        assertThat(serverCert.getPublicKey()).isNotEqualTo(clientCert.getPublicKey());
 
-        assertThat(serverCert)
-                .isNotEqualTo(clientCert);
-
-        HttpsServer server = HttpsServer.create(new InetSocketAddress(0), 0);
+        HttpsServer server = HttpsServer.create(new InetSocketAddress(loopback, 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(serverSSLContext)
         {
             @Override
             public void configure(HttpsParameters params)
             {
                 SSLParameters parameters = serverSSLContext.getDefaultSSLParameters();
+                parameters.setProtocols(new String[] {protocol});
                 parameters.setNeedClientAuth(true);
                 params.setSSLParameters(parameters);
             }
@@ -161,38 +234,71 @@ class TestAutomaticMtls
         server.setExecutor(null);
         server.start();
 
-        int serverPort = server.getAddress().getPort();
+        try {
+            int serverPort = server.getAddress().getPort();
 
-        HttpRequest request = HttpRequest
-                .newBuilder(new URI("https://127.0.0.1:%d/hello".formatted(serverPort)))
-                .GET()
-                .build();
+            HttpRequest request = HttpRequest
+                    .newBuilder(URI.create("https://127.0.0.1:%d/hello".formatted(serverPort)))
+                    .timeout(REQUEST_TIMEOUT)
+                    .build();
 
-        try (HttpClient plainClient = HttpClient.newBuilder().build()) {
-            assertThatThrownBy(() -> plainClient.send(request, discarding()).statusCode())
-                    .isInstanceOf(SSLHandshakeException.class)
-                    .hasMessageContaining("unable to find valid certification path to requested target");
+            try (HttpClient plainClient = HttpClient.newHttpClient()) {
+                assertThatThrownBy(() -> plainClient.send(request, discarding()))
+                        .isInstanceOf(SSLHandshakeException.class)
+                        .hasRootCauseInstanceOf(CertPathBuilderException.class);
+            }
+
+            try (HttpClient authenticatedClient = HttpClient.newBuilder().sslContext(clientSSLContext).build()) {
+                HttpResponse<String> response = authenticatedClient.send(request, ofString());
+                assertThat(response.statusCode())
+                        .isEqualTo(200);
+                assertThat(response.sslSession().orElseThrow().getProtocol()).isEqualTo(protocol);
+                assertThat(response.body())
+                        .isEqualTo("Hello, client serial: " + clientCert.getSerialNumber() + ", server serial " + serverCert.getSerialNumber() + ", san dns: [[2, client-address]]");
+
+                // Fails hostname verification: the server leaf has no SAN matching localhost. Assert on
+                // the exception type rather than the message, which varies across JDK/provider versions.
+                HttpRequest wrongHostRequest = HttpRequest.newBuilder(URI.create("https://localhost:%d/hello".formatted(serverPort)))
+                        .timeout(REQUEST_TIMEOUT)
+                        .build();
+                assertThatThrownBy(() -> authenticatedClient.send(wrongHostRequest, discarding()))
+                        .isInstanceOf(SSLHandshakeException.class)
+                        .rootCause()
+                        .isInstanceOf(CertificateException.class);
+            }
+
+            // Trusting the server must not let a client connect without a valid client identity.
+            assertClientAuthenticationRejected(createSSLContext(SHARED_SECRET, ENVIRONMENT, inMemoryKeyStore(), KEYSTORE_PASSWORD), request);
+
+            KeyStore wrongClientKeyStore = inMemoryKeyStore();
+            addNodeCertificateAndKey(WRONG_SHARED_SECRET, ENVIRONMENT, wrongClientKeyStore, KEYSTORE_PASSWORD, List.of(), List.of("wrong-client"));
+            assertClientAuthenticationRejected(createSSLContext(SHARED_SECRET, ENVIRONMENT, wrongClientKeyStore, KEYSTORE_PASSWORD), request);
+
+            // A valid client identity must not bypass verification of the server's CA.
+            assertServerAuthenticationRejected(createSSLContext(WRONG_SHARED_SECRET, ENVIRONMENT, clientKeyStore, KEYSTORE_PASSWORD), request);
         }
-
-        try (HttpClient authenticatedClient = HttpClient.newBuilder().sslContext(clientSSLContext).build()) {
-            // Will pass
-            HttpResponse<String> response = authenticatedClient.send(request, ofString());
-            assertThat(response.statusCode())
-                    .isEqualTo(200);
-            assertThat(response.body())
-                    .isEqualTo("Hello, client serial: " + clientCert.getSerialNumber() + ", server serial " + serverCert.getSerialNumber() + ", san dns: [[2, client-address]]");
-
-            // Will fail as the certificate is not trusted
-            assertThatThrownBy(() -> authenticatedClient.send(HttpRequest.newBuilder(new URI("https://localhost:%d/hello".formatted(serverPort))).GET().build(), discarding()))
-                    .isInstanceOf(SSLHandshakeException.class)
-                    .hasMessageContaining("(certificate_unknown) No subject alternative DNS name matching localhost found");
+        finally {
+            server.stop(0);
         }
     }
 
-    private void checkCertificate(X509Certificate certificate, String sharedSecret, String commonName)
-            throws CertificateException
+    private static void assertClientAuthenticationRejected(SSLContext context, HttpRequest request)
     {
-        AutomaticMtls.createTrustManager(sharedSecret, commonName).checkClientTrusted(new X509Certificate[] {certificate}, "ECDSA");
+        try (HttpClient client = HttpClient.newBuilder().sslContext(context).build()) {
+            assertThatThrownBy(() -> client.send(request, discarding()))
+                    .isInstanceOf(IOException.class)
+                    .isNotInstanceOf(HttpTimeoutException.class)
+                    .isNotInstanceOf(ConnectException.class);
+        }
+    }
+
+    private static void assertServerAuthenticationRejected(SSLContext context, HttpRequest request)
+    {
+        try (HttpClient client = HttpClient.newBuilder().sslContext(context).build()) {
+            assertThatThrownBy(() -> client.send(request, discarding()))
+                    .isInstanceOf(IOException.class)
+                    .satisfies(e -> assertThat(getCausalChain(e)).anyMatch(SSLException.class::isInstance));
+        }
     }
 
     private static class HelloWorldHandler
