@@ -1,7 +1,10 @@
 package io.airlift.security.mtls;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import io.airlift.node.AddressToHostname;
 import io.airlift.security.cert.CertificateBuilder;
@@ -27,9 +30,11 @@ import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Throwables.throwIfUnchecked;
@@ -70,7 +75,22 @@ public final class AutomaticMtls
     private static final String KDF_SALT_PREFIX = "airlift-automatic-mtls-v1:";
     private static final int KDF_ITERATIONS = 600_000; // OWASP 2023 floor for PBKDF2-HMAC-SHA256
 
+    // The CA key pair is a pure, expensive (PBKDF2) function of (environment, sharedSecret). Memoize
+    // it with bounded size and lifetime so repeated HTTP client and server setup calls (addClientTrust,
+    // addCertificateAndKeyForCurrentNode) do not repeat the derivation while limiting credential
+    // retention. Trust-only callers cache only the public CA certificate and never retain signing keys.
+    private static final Cache<CacheKey, KeyPair> CA_KEY_PAIR_CACHE = CacheBuilder.newBuilder()
+            .maximumSize(4)
+            .expireAfterAccess(Duration.ofMinutes(5))
+            .build();
+    private static final Cache<CacheKey, X509Certificate> CA_CERTIFICATE_CACHE = CacheBuilder.newBuilder()
+            .maximumSize(16)
+            .expireAfterWrite(Duration.ofMinutes(5))
+            .build();
+
     private AutomaticMtls() {}
+
+    private record CacheKey(String environment, String sharedSecret) {}
 
     /**
      * Generates a random leaf key pair for the current node, issues it a CA-signed certificate that
@@ -104,8 +124,9 @@ public final class AutomaticMtls
             List<String> dnsSubjectAltNames)
     {
         try {
-            KeyPair caKeyPair = deriveCaKeyPair(sharedSecret, environment);
+            KeyPair caKeyPair = caKeyPair(sharedSecret, environment);
             X509Certificate caCertificate = buildCaCertificate(caKeyPair, environment);
+            CA_CERTIFICATE_CACHE.put(new CacheKey(environment, sharedSecret), caCertificate);
 
             KeyPair leafKeyPair = generateRandomEcKeyPair();
             X509Certificate leafCertificate = leafCertificateBuilder(environment)
@@ -189,7 +210,56 @@ public final class AutomaticMtls
     static X509Certificate caCertificate(String sharedSecret, String environment)
             throws GeneralSecurityException
     {
-        return buildCaCertificate(deriveCaKeyPair(sharedSecret, environment), environment);
+        validateSharedSecret(sharedSecret);
+        CacheKey cacheKey = new CacheKey(environment, sharedSecret);
+        try {
+            return CA_CERTIFICATE_CACHE.get(cacheKey, () -> {
+                KeyPair cachedKeyPair = CA_KEY_PAIR_CACHE.getIfPresent(cacheKey);
+                KeyPair keyPair = cachedKeyPair != null ? cachedKeyPair : deriveCaKeyPair(sharedSecret, environment);
+                return buildCaCertificate(keyPair, environment);
+            });
+        }
+        catch (ExecutionException | UncheckedExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof GeneralSecurityException generalSecurityException) {
+                throw generalSecurityException;
+            }
+            throwIfUnchecked(cause);
+            throw new RuntimeException(cause);
+        }
+    }
+
+    @VisibleForTesting
+    static boolean isCaKeyPairCached(String sharedSecret, String environment)
+    {
+        return CA_KEY_PAIR_CACHE.getIfPresent(new CacheKey(environment, sharedSecret)) != null;
+    }
+
+    private static KeyPair caKeyPair(String sharedSecret, String environment)
+    {
+        validateSharedSecret(sharedSecret);
+        try {
+            return CA_KEY_PAIR_CACHE.get(
+                    new CacheKey(environment, sharedSecret),
+                    () -> deriveCaKeyPair(sharedSecret, environment));
+        }
+        catch (ExecutionException | UncheckedExecutionException e) {
+            Throwable cause = e.getCause();
+            throwIfUnchecked(cause);
+            throw new RuntimeException(cause);
+        }
+    }
+
+    private static void validateSharedSecret(String sharedSecret)
+    {
+        // Validate first so an invalid secret fails fast before the cache.
+        requireNonNull(sharedSecret, "sharedSecret is null");
+        checkArgument(sharedSecret.length() >= MIN_SHARED_SECRET_LENGTH,
+                "automatic HTTPS shared secret must be at least %s characters; use a randomly generated high-entropy value",
+                MIN_SHARED_SECRET_LENGTH);
+        // HMAC-SHA256 zero-pads keys shorter than 64 bytes, so a trailing NUL would derive the same CA key.
+        checkArgument(sharedSecret.indexOf('\0') < 0,
+                "automatic HTTPS shared secret must not contain NUL characters");
     }
 
     private static X509Certificate buildCaCertificate(KeyPair caKeyPair, String environment)
@@ -312,17 +382,6 @@ public final class AutomaticMtls
         return list.build();
     }
 
-    private static void validateSharedSecret(String sharedSecret)
-    {
-        requireNonNull(sharedSecret, "sharedSecret is null");
-        checkArgument(sharedSecret.length() >= MIN_SHARED_SECRET_LENGTH,
-                "automatic HTTPS shared secret must be at least %s characters; use a randomly generated high-entropy value",
-                MIN_SHARED_SECRET_LENGTH);
-        // HMAC-SHA256 zero-pads keys shorter than 64 bytes, so a trailing NUL would derive the same CA key.
-        checkArgument(sharedSecret.indexOf('\0') < 0,
-                "automatic HTTPS shared secret must not contain NUL characters");
-    }
-
     /**
      * Deterministically derives the environment's CA key pair from the shared secret so that every
      * node derives the same CA. The secret is stretched through a salted, high-iteration KDF: a
@@ -335,7 +394,6 @@ public final class AutomaticMtls
     @VisibleForTesting
     static KeyPair deriveCaKeyPair(String sharedSecret, String environment)
     {
-        validateSharedSecret(sharedSecret);
         try {
             byte[] salt = (KDF_SALT_PREFIX + environment).getBytes(UTF_8);
             char[] password = sharedSecret.toCharArray();

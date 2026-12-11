@@ -55,6 +55,7 @@ import static io.airlift.security.mtls.AutomaticMtls.createSSLContext;
 import static io.airlift.security.mtls.AutomaticMtls.createTrustManager;
 import static io.airlift.security.mtls.AutomaticMtls.deriveCaKeyPair;
 import static io.airlift.security.mtls.AutomaticMtls.inMemoryKeyStore;
+import static io.airlift.security.mtls.AutomaticMtls.isCaKeyPairCached;
 import static java.net.http.HttpResponse.BodyHandlers.discarding;
 import static java.net.http.HttpResponse.BodyHandlers.ofString;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -140,6 +141,15 @@ class TestAutomaticMtls
         assertThatThrownBy(() -> addCertificateAndKeyForCurrentNode(secretWithNul, ENVIRONMENT, inMemoryKeyStore(), KEYSTORE_PASSWORD))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("must not contain NUL characters");
+    }
+
+    @Test
+    public void testTrustOnlyCallersDoNotCachePrivateKey()
+    {
+        String trustOnlyEnvironment = "trust-only-environment";
+        addClientTrust(SHARED_SECRET, inMemoryKeyStore(), trustOnlyEnvironment);
+        assertThat(createTrustManager(SHARED_SECRET, trustOnlyEnvironment)).isNotNull();
+        assertThat(isCaKeyPairCached(SHARED_SECRET, trustOnlyEnvironment)).isFalse();
     }
 
     @Test
