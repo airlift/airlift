@@ -5,7 +5,7 @@
     <parent>
         <groupId>io.airlift</groupId>
         <artifactId>airlift</artifactId>
-        <version>466-SNAPSHOT</version>
+        <version>466</version>
     </parent>
     <artifactId>bom</artifactId>
     <packaging>pom</packaging>
