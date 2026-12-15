@@ -60,6 +60,12 @@ public class StandardService
         quotaController.recordQuotaUsage(request, "SOMETHING");
     }
 
+    @ApiCustom(type = ApiType.CREATE, verb = "optional", description = "dummy", quotas = "SOMETHING")
+    public void createWithOptional(@Context Request request, Optional<NewThing> thing)
+    {
+        quotaController.recordQuotaUsage(request, "SOMETHING");
+    }
+
     @ApiGet(description = "baggage")
     public Thing getWithBaggage(@ApiParameter(allowedValues = {"extraSoft", "veryHard"}) BaggageId baggageId, @ApiParameter ThingId thingId)
     {

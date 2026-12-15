@@ -11,6 +11,7 @@ import io.airlift.api.openapi.OpenApiMetadata;
 import io.airlift.api.openapi.OpenApiProvider;
 import jakarta.ws.rs.core.GenericType;
 import org.glassfish.jersey.inject.hk2.AbstractBinder;
+import org.glassfish.jersey.server.spi.internal.ResourceMethodInvocationHandlerProvider;
 
 import java.util.Collection;
 import java.util.Map;
@@ -48,6 +49,7 @@ class JaxrsBindingBridge
     {
         modelsMap.forEach((service, instance) -> bind(instance).to(service.serviceClass()).in(Singleton.class));
         bind(modelServiceTypes).to(new GenericType<>() {}).in(Singleton.class);
+        bind(new RequestBodyInvocationHandlerProvider(modelsMap.keySet())).to(ResourceMethodInvocationHandlerProvider.class).in(Singleton.class);
 
         openApiProvider.ifPresent(provider -> bind(provider).to(OpenApiProvider.class).in(Singleton.class));
         openApiFilter.ifPresent(filter -> bind(filter).to(OpenApiFilter.class).in(Singleton.class));
