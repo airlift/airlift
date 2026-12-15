@@ -76,6 +76,22 @@ public class TestPatch
         StringResponse response = httpClient.execute(request, createStringResponseHandler());
         assertThat(response.getStatusCode()).isEqualTo(400);
         assertThat(response.getBody()).contains("Missing request body");
+
+        for (String json : List.of("", " ", "null")) {
+            response = httpClient.execute(buildRequest(json), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(400);
+            assertThat(response.getBody()).contains("Missing request body");
+        }
+    }
+
+    @Test
+    public void testNonObjectBody()
+    {
+        for (String json : List.of("[1]", "\"x\"", "true", "123")) {
+            StringResponse response = httpClient.execute(buildRequest(json), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(400);
+            assertThat(response.getBody()).contains("Request body must be a JSON object");
+        }
     }
 
     @Test
@@ -157,12 +173,16 @@ public class TestPatch
 
     private JsonResponse<Fields> doRequest(String json)
     {
+        return httpClient.execute(buildRequest(json), createFullJsonResponseHandler(FIELDS_JSON_CODEC));
+    }
+
+    private Request buildRequest(String json)
+    {
         URI uri = UriBuilder.fromUri(baseUri).path("public/api/v1/package").build();
-        Request request = preparePatch()
+        return preparePatch()
                 .setUri(uri)
                 .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
                 .setBodyGenerator(createStaticBodyGenerator(json, StandardCharsets.UTF_8))
                 .build();
-        return httpClient.execute(request, createFullJsonResponseHandler(FIELDS_JSON_CODEC));
     }
 }
