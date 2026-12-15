@@ -7,12 +7,14 @@ import io.airlift.api.ApiMultiPart.ApiMultiPartFormWithResource;
 import io.airlift.api.ApiMultiPart.ItemInput;
 import io.airlift.api.validation.ValidationContext;
 import io.airlift.log.Logger;
+import jakarta.ws.rs.ProcessingException;
 import org.apache.commons.fileupload2.core.FileItemInput;
 import org.apache.commons.fileupload2.core.FileItemInputIterator;
 import org.apache.commons.fileupload2.core.RequestContext;
 import org.apache.commons.fileupload2.jakarta.servlet6.JakartaServletFileUpload;
 import org.glassfish.jersey.server.ContainerRequest;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -53,20 +55,38 @@ class MultiPartReader
     public Object apply(ContainerRequest containerRequest)
     {
         try {
+            if (!containerRequest.hasEntity()) {
+                throw badRequest("Missing request body");
+            }
+            if (containerRequest.getMediaType() == null) {
+                throw badRequest("Missing Content-Type header");
+            }
+
             JakartaServletFileUpload<?, ?> upload = new JakartaServletFileUpload<>();
             FileItemInputIterator itemIterator = upload.getItemIterator(map(containerRequest));
 
-            if (resourceIsFirstItem && itemIterator.hasNext()) {
-                FileItemInput itemInput = itemIterator.next();
-                Object resource = jsonMapper.readValue(itemInput.getInputStream(), resourceType);
+            if (resourceIsFirstItem) {
+                Object resource = itemIterator.hasNext() ? readResource(itemIterator.next()) : null;
+                if (resource == null) {
+                    throw badRequest("Multipart form must start with a non-null JSON resource part");
+                }
                 return new ApiMultiPartFormWithResource<>(resource, itemInputIterator(itemIterator));
             }
 
             return new ApiMultiPartForm<>(itemInputIterator(itemIterator));
         }
-        catch (IOException | JacksonException e) {
+        catch (IOException | JacksonException | ProcessingException e) {
             log.error(e, "Could not read multipart form");
             throw badRequest("Could not read multipart form. Details: %s".formatted(e.getMessage()));
+        }
+    }
+
+    private Object readResource(FileItemInput itemInput)
+            throws IOException
+    {
+        try (JsonParser parser = jsonMapper.createParser(itemInput.getInputStream())) {
+            // An empty part has no first token
+            return (parser.nextToken() == null) ? null : jsonMapper.readValue(parser, resourceType);
         }
     }
 
