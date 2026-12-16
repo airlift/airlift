@@ -14,6 +14,7 @@
 package io.airlift.configuration;
 
 import com.google.common.collect.ImmutableMap;
+import io.github.wasabithumb.jtoml.except.TomlException;
 import io.github.wasabithumb.jtoml.key.TomlKey;
 import io.github.wasabithumb.jtoml.value.TomlValue;
 import io.github.wasabithumb.jtoml.value.array.TomlArray;
@@ -27,6 +28,8 @@ import java.util.stream.StreamSupport;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static io.airlift.configuration.ConfigurationLoader.notifyLoadFailed;
+import static io.airlift.configuration.ConfigurationLoader.notifyLoaded;
 import static io.github.wasabithumb.jtoml.JToml.jToml;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
@@ -36,7 +39,17 @@ public class TomlConfiguration
     public static TomlConfiguration createTomlConfiguration(File file)
     {
         checkArgument(file.getName().endsWith(".toml"), "TOML files must end with '.toml'");
-        return new TomlConfiguration(jToml().read(file));
+        String path = file.getPath();
+        TomlConfiguration configuration;
+        try {
+            configuration = new TomlConfiguration(jToml().read(file));
+        }
+        catch (TomlException failure) {
+            notifyLoadFailed(path, failure);
+            throw failure;
+        }
+        notifyLoaded(path, listener -> listener.tomlLoaded(path, configuration));
+        return configuration;
     }
 
     private final TomlTable tomlTable;
