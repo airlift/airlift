@@ -99,6 +99,7 @@ public class ConfigurationFactory
     private static final LoadingCache<Class<?>, ConfigurationMetadata<?>> METADATA_CACHE = CacheBuilder.newBuilder()
             .build(CacheLoader.from(ConfigurationMetadata::getConfigurationMetadata));
     private final Map<String, String> properties;
+    private final Set<String> secretReferenceProperties;
     private final WarningsMonitor warningsMonitor;
     private final ConcurrentMap<ConfigurationProvider<?>, Object> instanceCache = new ConcurrentHashMap<>();
     private final Set<ConfigPropertyMetadata> usedProperties = ConcurrentHashMap.newKeySet();
@@ -116,7 +117,16 @@ public class ConfigurationFactory
 
     public ConfigurationFactory(Map<String, String> properties, WarningsMonitor warningsMonitor)
     {
+        this(properties, ImmutableSet.of(), warningsMonitor);
+    }
+
+    /**
+     * @param secretReferenceProperties names of the properties whose value was resolved from a secret reference
+     */
+    public ConfigurationFactory(Map<String, String> properties, Set<String> secretReferenceProperties, WarningsMonitor warningsMonitor)
+    {
         this.properties = ImmutableMap.copyOf(properties);
+        this.secretReferenceProperties = ImmutableSet.copyOf(secretReferenceProperties);
         this.warningsMonitor = warningsMonitor;
 
         try (ThreadContextClassLoader _ = new ThreadContextClassLoader(null)) {
@@ -132,6 +142,16 @@ public class ConfigurationFactory
     public Map<String, String> getProperties()
     {
         return properties;
+    }
+
+    /**
+     * Returns names of the properties whose value was resolved from a secret reference.
+     * The value of such a property was not written in the configuration itself. Empty when
+     * the factory was created without this information, as by the constructors without it.
+     */
+    public Set<String> getSecretReferenceProperties()
+    {
+        return secretReferenceProperties;
     }
 
     /**

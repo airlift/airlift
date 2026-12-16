@@ -16,6 +16,7 @@ package io.airlift.bootstrap;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.Injector;
 import io.airlift.configuration.Config;
+import io.airlift.configuration.ConfigurationFactory;
 import io.airlift.configuration.ConfigurationLoadListener;
 import io.airlift.configuration.ConfigurationLoader;
 import io.airlift.configuration.TomlConfiguration;
@@ -45,6 +46,51 @@ final class TestBootstrapWithSecretsProvider
         Injector injector = bootstrap.initialize();
 
         assertThat(injector.getInstance(FooConfig.class).getValue()).isEqualTo("test_value");
+    }
+
+    @Test
+    void testSecretReferencePropertiesAreReported()
+    {
+        Bootstrap bootstrap = new Bootstrap(binder -> configBinder(binder).bindConfig(FooConfig.class))
+                .disableSystemProperties()
+                .setRequiredConfigurationProperties(ImmutableMap.of("foo.value", "${ENV:TEST_KEY}"))
+                .setOptionalConfigurationProperty("foo.other", "literal");
+
+        Injector injector = bootstrap.initialize();
+
+        ConfigurationFactory configurationFactory = injector.getInstance(ConfigurationFactory.class);
+        assertThat(configurationFactory.getProperties()).containsEntry("foo.value", "test_value");
+        assertThat(configurationFactory.getSecretReferenceProperties()).containsExactly("foo.value");
+    }
+
+    @Test
+    void testUnresolvedSecretReferenceIsNotReported()
+    {
+        Bootstrap bootstrap = new Bootstrap(binder -> configBinder(binder).bindConfig(FooConfig.class))
+                .disableSystemProperties()
+                .skipErrorReporting()
+                .setRequiredConfigurationProperties(ImmutableMap.of("foo.value", "${ENV:TEST_KEY}"))
+                .setOptionalConfigurationProperty("foo.other", "${missing:key}");
+
+        Injector injector = bootstrap.initialize();
+
+        ConfigurationFactory configurationFactory = injector.getInstance(ConfigurationFactory.class);
+        assertThat(configurationFactory.getProperties()).doesNotContainKey("foo.other");
+        assertThat(configurationFactory.getSecretReferenceProperties()).containsExactly("foo.value");
+    }
+
+    @Test
+    void testNullPropertyValueIsLeftToTheResolver()
+    {
+        Bootstrap bootstrap = new Bootstrap(binder -> configBinder(binder).bindConfig(FooConfig.class))
+                .disableSystemProperties()
+                .skipErrorReporting()
+                .setRequiredConfigurationProperties(ImmutableMap.of("foo.value", "${ENV:TEST_KEY}"))
+                .setOptionalConfigurationProperty("foo.other", null);
+
+        Injector injector = bootstrap.initialize();
+
+        assertThat(injector.getInstance(ConfigurationFactory.class).getSecretReferenceProperties()).containsExactly("foo.value");
     }
 
     @Test

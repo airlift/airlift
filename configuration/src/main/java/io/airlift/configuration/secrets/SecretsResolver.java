@@ -42,6 +42,14 @@ public class SecretsResolver
         this.secretProvidersFactory = requireNonNull(secretProvidersFactory, "secretProvidersFactory is null");
     }
 
+    /**
+     * Returns whether the value refers to a secret that {@link #getResolvedConfiguration} would resolve.
+     */
+    public static boolean containsSecretReference(String configurationValue)
+    {
+        return PATTERN.matcher(configurationValue).find();
+    }
+
     public Map<String, String> getResolvedConfiguration(Map<String, String> properties)
     {
         return getResolvedConfiguration(properties, (_, throwable) -> {
