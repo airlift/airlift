@@ -1,6 +1,12 @@
 package io.airlift.api.servertests.multipart;
 
 import com.google.common.io.Resources;
+import io.airlift.api.ApiBuilderConfig;
+import io.airlift.api.builders.ApiBuilder;
+import io.airlift.api.model.ModelService;
+import io.airlift.api.model.ModelServices;
+import io.airlift.api.openapi.OpenApiMetadata;
+import io.airlift.api.openapi.OpenApiProvider;
 import io.airlift.api.servertests.ServerTestBase;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
@@ -11,6 +17,7 @@ import org.apache.http.HttpEntity;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.mime.MultipartEntityBuilder;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.File;
@@ -26,7 +33,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
+import static io.airlift.api.openapi.OpenApiMetadata.OpenApiVersion.OPENAPI_3_2_0;
 import static io.airlift.http.client.HeaderNames.CONTENT_ENCODING;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.Request.Builder.preparePost;
@@ -157,6 +166,18 @@ public class TestMultiPartService
             assertThat(response.getStatusCode()).isEqualTo(400);
             assertThat(response.getBody()).contains("Multipart form must start with a non-null JSON resource part");
         }
+    }
+
+    @Test
+    public void testResourceRequiredInOpenApi()
+    {
+        ModelServices modelServices = ApiBuilder.apiBuilder().add(MultiPartService.class).build().modelServices();
+        ModelService service = modelServices.services().iterator().next();
+        OpenApiProvider provider = OpenApiProvider.create(modelServices, new OpenApiMetadata(Optional.empty(), List.of(), "/", Duration.ofMinutes(5), OPENAPI_3_2_0), ApiBuilderConfig.jackson());
+        JsonMapper jsonMapper = new JsonMapperProvider().get();
+        JsonNode openApi = jsonMapper.readTree(jsonMapper.writeValueAsString(provider.build(service.service().type(), _ -> true)));
+        assertThat(openApi.at("/paths/~1public~1api~1v1~1part/post/requestBody/content/multipart~1form-data/schema/required")).isEqualTo(jsonMapper.readTree("[\"part\"]"));
+        assertThat(openApi.at("/paths/~1public~1api~1v1~1part:noresource/post/requestBody/content/multipart~1form-data/schema/required").isMissingNode()).isTrue();
     }
 
     private StatusResponse doRequest(HttpEntity entity, String path)
