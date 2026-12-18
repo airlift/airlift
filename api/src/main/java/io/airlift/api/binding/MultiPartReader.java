@@ -7,11 +7,11 @@ import io.airlift.api.ApiMultiPart.ApiMultiPartFormWithResource;
 import io.airlift.api.ApiMultiPart.ItemInput;
 import io.airlift.api.validation.ValidationContext;
 import io.airlift.log.Logger;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import org.apache.commons.fileupload2.core.FileItemInput;
 import org.apache.commons.fileupload2.core.FileItemInputIterator;
 import org.apache.commons.fileupload2.core.RequestContext;
 import org.apache.commons.fileupload2.jakarta.servlet6.JakartaServletFileUpload;
-import org.glassfish.jersey.server.ContainerRequest;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -31,7 +31,7 @@ import static io.airlift.api.responses.ApiException.badRequest;
 import static java.util.Objects.requireNonNull;
 
 class MultiPartReader
-        implements Function<ContainerRequest, Object>
+        implements Function<ContainerRequestContext, Object>
 {
     private static final Logger log = Logger.get(MultiPartReader.class);
 
@@ -50,7 +50,7 @@ class MultiPartReader
     }
 
     @Override
-    public Object apply(ContainerRequest containerRequest)
+    public Object apply(ContainerRequestContext containerRequest)
     {
         try {
             JakartaServletFileUpload<?, ?> upload = new JakartaServletFileUpload<>();
@@ -143,7 +143,7 @@ class MultiPartReader
         };
     }
 
-    private RequestContext map(ContainerRequest containerRequest)
+    private RequestContext map(ContainerRequestContext containerRequest)
     {
         return new RequestContext()
         {

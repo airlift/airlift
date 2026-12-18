@@ -42,6 +42,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
+import static io.airlift.http.client.HeaderNames.ALLOW;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.JsonResponseHandler.createJsonResponseHandler;
 import static io.airlift.http.client.Request.Builder.prepareDelete;
@@ -235,8 +236,8 @@ public class TestServer
                 createStringResponseHandler());
 
         assertThat(response.getStatusCode()).isEqualTo(HTTP_OK);
-        assertThat(response.getHeader(CONTENT_TYPE)).hasValue("application/vnd.sun.wadl+xml");
-        assertThat(response.getBody()).startsWith("<?xml ").contains("<application ");
+        assertThat(response.getHeader(ALLOW)).isPresent();
+        assertThat(response.getHeader(ALLOW).orElseThrow()).contains("GET");
     }
 
     private URI uriFor(String path)

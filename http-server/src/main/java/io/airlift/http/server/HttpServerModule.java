@@ -20,10 +20,12 @@ import io.airlift.configuration.AbstractConfigurationAwareModule;
 import io.airlift.discovery.client.AnnouncementHttpServerInfo;
 import io.airlift.http.server.HttpServer.ClientCertificate;
 import io.airlift.http.server.HttpServerBinder.HttpResourceBinding;
+import io.airlift.http.server.netty.NettyHttpHandlerFactory;
 import io.airlift.http.server.tracing.TracingServletFilter;
+import io.netty.handler.ssl.SslContext;
 import jakarta.annotation.Nullable;
 import jakarta.servlet.Filter;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
+import jakarta.servlet.Servlet;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
@@ -38,25 +40,8 @@ import static java.util.Objects.requireNonNull;
 import static org.weakref.jmx.guice.ExportBinder.newExporter;
 
 /**
- * Provides a fully configured instance of an HTTP server,
+ * Provides a fully configured instance of a Netty-backed HTTP server,
  * ready to use with Guice.
- * <p>
- * Features:
- * <ul>
- * <li>HTTP/HTTPS</li>
- * <li>Basic Auth</li>
- * <li>Request logging</li>
- * <li>JMX</li>
- * </ul>
- * Configuration options are provided via {@link HttpServerConfig}
- * <p>
- * To enable JMX, an {@link javax.management.MBeanServer} must be bound elsewhere
- * <p>
- * To enable HTTPS, {@link HttpServerConfig#isHttpsEnabled()} must return true
- * and {@link HttpsConfig#getKeystorePath()}
- * and {@link HttpsConfig#getKeystorePassword()} must return the path to
- * the keystore containing the SSL cert and the password to the keystore, respectively.
- * The HTTPS port is specified via {@link HttpsConfig#getHttpsPort()}.
  */
 public class HttpServerModule
         extends AbstractConfigurationAwareModule
@@ -99,7 +84,9 @@ public class HttpServerModule
                 .to(TracingServletFilter.class)
                 .in(SINGLETON);
         newSetBinder(binder, qualifiedKey(qualifier, HttpResourceBinding.class));
-        newOptionalBinder(binder, qualifiedKey(qualifier, SslContextFactory.Server.class));
+        newOptionalBinder(binder, qualifiedKey(qualifier, Servlet.class));
+        newOptionalBinder(binder, qualifiedKey(qualifier, NettyHttpHandlerFactory.class));
+        newOptionalBinder(binder, qualifiedKey(qualifier, SslContext.class));
         configBinder(binder).bindConfig(qualifiedKey(qualifier, HttpServerConfig.class), HttpServerConfig.class, configPrefix);
         newOptionalBinder(binder, qualifiedKey(qualifier, HttpConfig.class));
         newOptionalBinder(binder, qualifiedKey(qualifier, HttpsConfig.class));

@@ -6,6 +6,7 @@ import com.google.inject.Inject;
 import com.google.inject.Injector;
 import com.google.inject.Module;
 import com.google.inject.Provider;
+import com.google.inject.Scopes;
 import com.google.inject.TypeLiteral;
 import com.google.inject.binder.LinkedBindingBuilder;
 import com.google.inject.multibindings.Multibinder;
@@ -14,9 +15,13 @@ import io.airlift.api.model.ModelService;
 import io.airlift.api.model.ModelServiceType;
 import io.airlift.api.model.ModelServices;
 import io.airlift.jaxrs.JaxrsBinder;
-import org.glassfish.jersey.server.model.Resource;
+import io.airlift.jaxrs.netty.routing.ProgrammaticRoute;
+import jakarta.ws.rs.HttpMethod;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.MediaType;
 
 import java.lang.annotation.Annotation;
+import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -89,19 +94,36 @@ public class OpenApiModule
         openApiFilterProviderBinding.accept(binder.bind(annotatedKey(OpenApiFilter.class, bindingAnnotation)));
 
         binder.bind(annotatedKey(OpenApiMetadata.class, bindingAnnotation)).toInstance(metadata);
+        binder.bind(annotatedKey(OpenApiResource.class, bindingAnnotation))
+                .toProvider(new OpenApiResourceProvider(bindingAnnotation))
+                .in(Scopes.SINGLETON);
 
         JaxrsBinder jaxrsBinder = jaxrsBinder(binder, bindingAnnotation);
-        jaxrsBinder.bindInstance(buildOpenApiResource(metadata));
-        jaxrsBinder.bind(OpenApiResource.class, new OpenApiResourceProvider(bindingAnnotation));
+        jaxrsBinder.bindProvider(new OpenApiRoutesProvider(bindingAnnotation, metadata));
     }
 
-    private static Resource buildOpenApiResource(OpenApiMetadata metadata)
+    private static List<ProgrammaticRoute> buildOpenApiRoutes(OpenApiResource resource, OpenApiMetadata metadata)
     {
         String adjustedPath = jsonUriBuilder(metadata, "unused", 0, TEMPLATE);
-
-        return Resource.builder(OpenApiResource.class)
-                .path(adjustedPath)
-                .build();
+        try {
+            Method getOpenApiFile = OpenApiResource.class.getMethod(
+                    "getOpenApiFile",
+                    ContainerRequestContext.class,
+                    String.class,
+                    String.class,
+                    String.class,
+                    boolean.class);
+            Method getOptions = OpenApiResource.class.getMethod("getOptions");
+            return ImmutableList.of(
+                    ProgrammaticRoute.builder(adjustedPath, HttpMethod.GET, resource, getOpenApiFile)
+                            .produces(MediaType.APPLICATION_JSON_TYPE)
+                            .build(),
+                    ProgrammaticRoute.builder(adjustedPath, HttpMethod.OPTIONS, resource, getOptions)
+                            .build());
+        }
+        catch (NoSuchMethodException e) {
+            throw new IllegalStateException("OpenApiResource method not found", e);
+        }
     }
 
     private static class OpenApiProviderProvider
@@ -167,6 +189,33 @@ public class OpenApiModule
                     injector.getInstance(annotatedKey(OpenApiProvider.class, bindingAnnotation)),
                     injector.getInstance(annotatedKey(OpenApiFilter.class, bindingAnnotation)),
                     injector.getInstance(annotatedKey(OpenApiMetadata.class, bindingAnnotation)));
+        }
+    }
+
+    private static class OpenApiRoutesProvider
+            implements Provider<List<ProgrammaticRoute>>
+    {
+        private final Optional<Class<? extends Annotation>> bindingAnnotation;
+        private final OpenApiMetadata metadata;
+        private Injector injector;
+
+        private OpenApiRoutesProvider(Optional<Class<? extends Annotation>> bindingAnnotation, OpenApiMetadata metadata)
+        {
+            this.bindingAnnotation = requireNonNull(bindingAnnotation, "bindingAnnotation is null");
+            this.metadata = requireNonNull(metadata, "metadata is null");
+        }
+
+        @Inject
+        public void setInjector(Injector injector)
+        {
+            this.injector = requireNonNull(injector, "injector is null");
+        }
+
+        @Override
+        public List<ProgrammaticRoute> get()
+        {
+            OpenApiResource resource = injector.getInstance(annotatedKey(OpenApiResource.class, bindingAnnotation));
+            return buildOpenApiRoutes(resource, metadata);
         }
     }
 }

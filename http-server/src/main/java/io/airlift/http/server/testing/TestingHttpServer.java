@@ -24,6 +24,7 @@ import io.airlift.http.server.HttpServerConfig;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.HttpsConfig;
 import io.airlift.http.server.ServerFeature;
+import io.airlift.http.server.netty.NettyHttpHandlerFactory;
 import io.airlift.node.NodeInfo;
 import jakarta.servlet.Filter;
 import jakarta.servlet.Servlet;
@@ -71,6 +72,34 @@ public class TestingHttpServer
                 ClientCertificate.NONE);
     }
 
+    public TestingHttpServer(
+            String name,
+            HttpServerInfo httpServerInfo,
+            NodeInfo nodeInfo,
+            HttpServerConfig config,
+            Optional<HttpConfig> httpConfig,
+            Optional<HttpsConfig> httpsConfig,
+            Servlet servlet,
+            Set<Filter> filters,
+            Set<HttpResourceBinding> resources,
+            Set<ServerFeature> serverFeatures,
+            ClientCertificate clientCertificate)
+            throws IOException
+    {
+        this(name,
+                httpServerInfo,
+                nodeInfo,
+                config,
+                httpConfig,
+                httpsConfig,
+                Optional.of(servlet),
+                Optional.empty(),
+                filters,
+                resources,
+                serverFeatures,
+                clientCertificate);
+    }
+
     @Inject
     public TestingHttpServer(
             @ForTestingServer String name,
@@ -79,7 +108,8 @@ public class TestingHttpServer
             HttpServerConfig config,
             Optional<HttpConfig> httpConfig,
             Optional<HttpsConfig> httpsConfig,
-            Servlet servlet,
+            Optional<Servlet> servlet,
+            Optional<NettyHttpHandlerFactory> handlerFactory,
             Set<Filter> filters,
             Set<HttpResourceBinding> resources,
             Set<ServerFeature> serverFeatures,
@@ -93,6 +123,7 @@ public class TestingHttpServer
                 httpConfig,
                 httpsConfig,
                 servlet,
+                handlerFactory,
                 ImmutableSet.copyOf(filters),
                 ImmutableSet.copyOf(resources),
                 serverFeatures,

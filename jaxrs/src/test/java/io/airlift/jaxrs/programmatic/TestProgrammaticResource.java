@@ -31,13 +31,13 @@ import io.airlift.http.server.testing.TestingHttpServerModule;
 import io.airlift.jaxrs.JaxrsBinder;
 import io.airlift.jaxrs.JaxrsModule;
 import io.airlift.jaxrs.JsonError;
+import io.airlift.jaxrs.netty.routing.JaxrsRouter;
+import io.airlift.jaxrs.netty.routing.ProgrammaticRoute;
+import io.airlift.jaxrs.netty.routing.ResourceMethodInvoker;
 import io.airlift.json.JsonModule;
 import io.airlift.node.testing.TestingNodeModule;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
-import org.glassfish.jersey.server.ResourceConfig;
-import org.glassfish.jersey.server.model.Resource;
-import org.glassfish.jersey.server.model.ResourceMethod;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -71,13 +71,10 @@ public class TestProgrammaticResource
     public void testProgrammaticResourceBinding()
             throws NoSuchMethodException
     {
-        Resource.Builder builder = Resource.builder();
-        ResourceMethod.Builder method = builder.path("/foo/bar").addMethod("GET");
         Method getResultMethod = getClass().getMethod("getResult");
-        method.handledBy(this, getResultMethod);
-        Resource resource = builder.build();
+        ProgrammaticRoute route = ProgrammaticRoute.builder("/foo/bar", "GET", this, getResultMethod).build();
 
-        Module module = binder -> jaxrsBinder(binder).bind(Resource.class, () -> resource);
+        Module module = binder -> jaxrsBinder(binder).bind(ProgrammaticRoute.class, () -> route);
         Injector injector = new Bootstrap(
                 module,
                 new JaxrsModule(),
@@ -85,19 +82,18 @@ public class TestProgrammaticResource
                 new JsonModule())
                 .quiet()
                 .initialize();
-        ResourceConfig resourceConfig = injector.getInstance(ResourceConfig.class);
+        JaxrsRouter router = injector.getInstance(JaxrsRouter.class);
 
-        List<ResourceMethod> foundMethods = resourceConfig.getResources().stream()
-                .filter(r -> r.getPath().equals("/foo/bar"))
-                .flatMap(r -> r.getAllMethods().stream())
+        List<ResourceMethodInvoker> foundMethods = router.getRegisteredInvokers().stream()
+                .filter(invoker -> invoker.getPathTemplate().getTemplate().equals("/foo/bar"))
                 .collect(toImmutableList());
-        assertThat(foundMethods.size()).isEqualTo(1);
-        ResourceMethod foundMethod = foundMethods.getFirst();
-        assertThat(foundMethod.getInvocable().getHandlingMethod()).isEqualTo(getResultMethod);
-        assertThat(foundMethod.getInvocable().getHandler().getHandlerClass()).isEqualTo(getClass());
+        assertThat(foundMethods).hasSize(1);
+        ResourceMethodInvoker foundMethod = foundMethods.getFirst();
+        assertThat(foundMethod.getMethod()).isEqualTo(getResultMethod);
+        assertThat(foundMethod.getResourceInstance().getClass()).isEqualTo(getClass());
 
-        ResourceConfig secondaryConfig = injector.getInstance(Key.get(ResourceConfig.class, Secondary.class));
-        assertThat(secondaryConfig.getResources()).isEmpty();
+        JaxrsRouter secondaryRouter = injector.getInstance(Key.get(JaxrsRouter.class, Secondary.class));
+        assertThat(secondaryRouter.getRegisteredInvokers()).isEmpty();
     }
 
     @Test
@@ -115,8 +111,8 @@ public class TestProgrammaticResource
                 .initialize();
 
         try {
-            assertThat(injector.getInstance(Key.get(ResourceConfig.class, Primary.class)).getClasses()).contains(TypeLiteralResource.class);
-            assertThat(injector.getInstance(Key.get(ResourceConfig.class, Secondary.class)).getClasses()).contains(TypeLiteralResource.class);
+            assertThat(injector.getInstance(Key.get(JaxrsRouter.class, Primary.class)).getRegisteredResourceClasses()).contains(TypeLiteralResource.class);
+            assertThat(injector.getInstance(Key.get(JaxrsRouter.class, Secondary.class)).getRegisteredResourceClasses()).contains(TypeLiteralResource.class);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();

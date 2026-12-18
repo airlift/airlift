@@ -13,16 +13,16 @@
  */
 package io.airlift.http.server;
 
-import org.eclipse.jetty.io.ConnectionStatistics;
+import io.airlift.http.server.netty.NettyConnectionStats;
 import org.weakref.jmx.Managed;
 
 import static java.util.Objects.requireNonNull;
 
 public class ConnectionStats
 {
-    private final ConnectionStatistics connectionStats;
+    private final NettyConnectionStats connectionStats;
 
-    public ConnectionStats(ConnectionStatistics connectionStats)
+    public ConnectionStats(NettyConnectionStats connectionStats)
     {
         this.connectionStats = requireNonNull(connectionStats, "connectionStats is null");
     }
@@ -42,13 +42,13 @@ public class ConnectionStats
     @Managed(description = "max connection duration (ms)")
     public long getMaxConnectionDuration()
     {
-        return connectionStats.getConnectionDurationMax();
+        return connectionStats.getMaxConnectionDuration();
     }
 
     @Managed(description = "mean connection duration (ms)")
     public double getMeanConnectionDuration()
     {
-        return connectionStats.getConnectionDurationMean();
+        return connectionStats.getMeanConnectionDuration();
     }
 
     @Managed(description = "standard deviation of connection duration")
@@ -60,30 +60,30 @@ public class ConnectionStats
     @Managed(description = "total number of connections opened")
     public long getTotalConnectionCount()
     {
-        return connectionStats.getConnectionsTotal();
+        return connectionStats.getTotalConnectionCount();
     }
 
     @Managed(description = "number of open connections")
     public long getOpenConnectionCount()
     {
-        return connectionStats.getConnections();
+        return connectionStats.getOpenConnectionCount();
     }
 
     @Managed(description = "max number of open connections")
     public long getMaxOpenConnections()
     {
-        return connectionStats.getConnectionsMax();
+        return connectionStats.getMaxOpenConnections();
     }
 
     @Managed(description = "total number of messages received")
     public long getReceivedMessageCount()
     {
-        return connectionStats.getReceivedMessages();
+        return connectionStats.getReceivedMessageCount();
     }
 
     @Managed(description = "total number of messages sent")
     public long getSentMessageCount()
     {
-        return connectionStats.getSentMessages();
+        return connectionStats.getSentMessageCount();
     }
 }

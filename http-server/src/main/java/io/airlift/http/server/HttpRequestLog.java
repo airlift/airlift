@@ -8,18 +8,13 @@ import ch.qos.logback.core.rolling.SizeAndTimeBasedFileNamingAndTriggeringPolicy
 import ch.qos.logback.core.rolling.TimeBasedRollingPolicy;
 import ch.qos.logback.core.status.ErrorStatus;
 import ch.qos.logback.core.util.FileSize;
+import io.airlift.http.server.netty.NettyRequestLogger;
 import io.airlift.log.Logger;
 import io.airlift.units.DataSize;
-import org.eclipse.jetty.server.Request;
-import org.eclipse.jetty.server.RequestLog;
-import org.eclipse.jetty.server.Response;
-import org.eclipse.jetty.util.NanoTime;
-import org.eclipse.jetty.util.component.ContainerLifeCycle;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.security.Principal;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -31,13 +26,12 @@ import static java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
-public class JettyRequestLog
-        extends ContainerLifeCycle
-        implements RequestLog
+public class HttpRequestLog
+        implements NettyRequestLogger
 {
     private static final DateTimeFormatter ISO_FORMATTER = ISO_OFFSET_DATE_TIME.withZone(ZoneId.systemDefault());
 
-    private static final Logger log = Logger.get(JettyRequestLog.class);
+    private static final Logger log = Logger.get(HttpRequestLog.class);
     private static final String TEMP_FILE_EXTENSION = ".tmp";
     private static final String LOG_FILE_EXTENSION = ".log";
     private static final FileSize BUFFER_SIZE_IN_BYTES = new FileSize(DataSize.of(1, MEGABYTE).toBytes());
@@ -48,7 +42,7 @@ public class JettyRequestLog
     private final SizeAndTimeBasedFileNamingAndTriggeringPolicy<String> triggeringPolicy;
     private final TimeBasedRollingPolicy<String> rollingPolicy;
 
-    public JettyRequestLog(String filename, int maxHistory, int queueSize, long maxFileSizeInBytes, boolean compressionEnabled, boolean immediateFlush)
+    public HttpRequestLog(String filename, int maxHistory, int queueSize, long maxFileSizeInBytes, boolean compressionEnabled, boolean immediateFlush)
     {
         ContextBase context = new ContextBase();
         recoverTempFiles(filename);
@@ -58,15 +52,13 @@ public class JettyRequestLog
         rollingPolicy = new TimeBasedRollingPolicy<>();
 
         rollingPolicy.setContext(context);
-        rollingPolicy.setMaxHistory(maxHistory); // limits number of logging periods (i.e. days) kept
+        rollingPolicy.setMaxHistory(maxHistory);
         rollingPolicy.setTimeBasedFileNamingAndTriggeringPolicy(triggeringPolicy);
         rollingPolicy.setParent(fileAppender);
         rollingPolicy.setFileNamePattern(filename + "-%d{yyyy-MM-dd}.%i.log");
         if (compressionEnabled) {
             rollingPolicy.setFileNamePattern(rollingPolicy.getFileNamePattern() + ".gz");
         }
-        // Limit total log files occupancy on disk. Ideally we would keep exactly
-        // `maxHistory` files (not logging periods). This is closest currently possible.
         rollingPolicy.setTotalSizeCap(new FileSize(saturatedMultiply(maxFileSizeInBytes, maxHistory)));
 
         triggeringPolicy.setContext(context);
@@ -88,47 +80,29 @@ public class JettyRequestLog
     }
 
     @Override
-    public void log(Request request, Response response)
+    public void log(RequestLogRecord record)
     {
-        String user = null;
-        Request.AuthenticationState authenticationState = Request.getAuthenticationState(request);
-        if (authenticationState != null) {
-            Principal principal = authenticationState.getUserPrincipal();
-            if (principal != null) {
-                user = principal.getName();
-            }
-        }
-
-        String requestUri = null;
-        if (request.getHttpURI() != null) {
-            requestUri = request.getHttpURI().getPath();
-            String parameters = request.getHttpURI().getQuery();
-            if (parameters != null) {
-                requestUri += "?" + parameters;
-            }
-        }
-
+        long nowNanos = System.nanoTime();
         String line = String.join(
                 "\t",
-                ISO_FORMATTER.format(Instant.ofEpochMilli(Request.getTimeStamp(request))), // Request timeout
-                Request.getRemoteAddr(request), // Client address
-                request.getMethod(), // HTTP method
-                requestUri, // URL path + queryString
-                user, // Authenticated user
-                request.getHeaders().get("User-Agent"), // User agent
-                Integer.toString(response.getStatus()), // Response code
-                Long.toString(Request.getContentBytesRead(request)), // Request size
-                Long.toString(Response.getContentBytesWritten(response)), // Response size
-                formatLatency(NanoTime.since(request.getBeginNanoTime())), // Time taken to serve in ms
-                request.getConnectionMetaData().getProtocol(), // Protocol version
-                formatLatency(request.getHeadersNanoTime() - request.getBeginNanoTime()), // Time to dispatch
-                formatLatency(NanoTime.since(request.getHeadersNanoTime()))); // Time to completion
+                ISO_FORMATTER.format(Instant.ofEpochMilli(record.timestampMillis())),   // timestamp
+                String.valueOf(record.remoteAddr()),                                    // client IP
+                String.valueOf(record.method()),                                        // HTTP method
+                String.valueOf(record.requestUri()),                                    // request URI
+                String.valueOf(record.user()),                                          // authenticated user
+                String.valueOf(record.userAgent()),                                     // User-Agent
+                Integer.toString(record.responseCode()),                                // HTTP status code
+                Long.toString(record.contentBytesRead()),                               // request body size
+                Long.toString(record.contentBytesWritten()),                            // response body size
+                formatLatency(Math.max(0L, nowNanos - record.beginNanoTime())),         // total duration (ms)
+                String.valueOf(record.protocol()),                                      // HTTP protocol
+                formatLatency(Math.max(0L, record.dispatchNanoTime() - record.beginNanoTime())), // queue/dispatch time (ms)
+                formatLatency(Math.max(0L, nowNanos - record.dispatchNanoTime())));     // handler time (ms)
 
         asyncAppender.doAppend(line);
     }
 
-    @Override
-    protected void doStart()
+    public void start()
     {
         rollingPolicy.start();
         triggeringPolicy.start();
@@ -136,13 +110,12 @@ public class JettyRequestLog
         asyncAppender.start();
     }
 
-    @Override
-    protected void doStop()
+    public void stop()
     {
-        rollingPolicy.stop();
-        triggeringPolicy.stop();
-        fileAppender.stop();
         asyncAppender.stop();
+        fileAppender.stop();
+        triggeringPolicy.stop();
+        rollingPolicy.stop();
     }
 
     public int getQueueSize()
@@ -152,11 +125,10 @@ public class JettyRequestLog
 
     private static void recoverTempFiles(String logPath)
     {
-        // logback has a tendency to leave around temp files if it is interrupted
-        // these .tmp files are log files that are about to be compressed.
-        // This method recovers them so that they aren't orphaned
-
         File logPathFile = new File(logPath).getParentFile();
+        if (logPathFile == null) {
+            return;
+        }
         File[] tempFiles = logPathFile.listFiles((_, name) -> name.endsWith(TEMP_FILE_EXTENSION));
 
         if (tempFiles != null) {

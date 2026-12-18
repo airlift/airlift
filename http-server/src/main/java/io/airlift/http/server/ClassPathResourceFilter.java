@@ -16,6 +16,7 @@
 package io.airlift.http.server;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.net.HttpHeaders;
 import jakarta.annotation.Nullable;
 import jakarta.servlet.FilterChain;
@@ -23,31 +24,52 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.eclipse.jetty.http.HttpMethod;
-import org.eclipse.jetty.http.MimeTypes;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.net.URLConnection;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Serves files from a given folder on the classpath through jetty.
+ * Serves files from a given folder on the classpath.
  * Intended to serve a couple of static files e.g. for javascript or HTML.
  */
 // Forked from https://github.com/NessComputing/components-ness-httpserver/
 public class ClassPathResourceFilter
         extends HttpFilter
 {
-    private static final MimeTypes.Mutable MIME_TYPES;
-
-    static {
-        MIME_TYPES = new MimeTypes.Mutable();
-        MIME_TYPES.addAssumed("text/plain", "utf-8");
-    }
+    private static final Map<String, String> MIME_TYPES = ImmutableMap.<String, String>builder()
+            .put("txt", "text/plain")
+            .put("html", "text/html")
+            .put("htm", "text/html")
+            .put("css", "text/css")
+            .put("js", "application/javascript")
+            .put("mjs", "application/javascript")
+            .put("json", "application/json")
+            .put("xml", "application/xml")
+            .put("svg", "image/svg+xml")
+            .put("png", "image/png")
+            .put("jpg", "image/jpeg")
+            .put("jpeg", "image/jpeg")
+            .put("gif", "image/gif")
+            .put("ico", "image/x-icon")
+            .put("webp", "image/webp")
+            .put("woff", "font/woff")
+            .put("woff2", "font/woff2")
+            .put("ttf", "font/ttf")
+            .put("pdf", "application/pdf")
+            .put("csv", "text/csv")
+            .put("yaml", "application/yaml")
+            .put("yml", "application/yaml")
+            .put("map", "application/json")
+            .put("wasm", "application/wasm")
+            .buildOrThrow();
 
     private final String baseUri; // "" or "/foo"
     private final String classPathResourceBase;
@@ -105,8 +127,8 @@ public class ClassPathResourceFilter
 
         String method = request.getMethod();
         boolean skipContent = false;
-        if (!HttpMethod.GET.is(method)) {
-            if (HttpMethod.HEAD.is(method)) {
+        if (!"GET".equalsIgnoreCase(method)) {
+            if ("HEAD".equalsIgnoreCase(method)) {
                 skipContent = true;
             }
             else {
@@ -119,9 +141,16 @@ public class ClassPathResourceFilter
         try {
             resourceStream = resource.openStream();
 
-            String contentType = MIME_TYPES.getMimeByExtension(resource.toString());
-            response.setContentType(contentType);
-            response.setCharacterEncoding(MIME_TYPES.getCharset(contentType));
+            String contentType = detectContentType(resource.toString());
+            if (contentType != null) {
+                if (contentType.startsWith("text/")) {
+                    response.setContentType(contentType + "; charset=utf-8");
+                    response.setCharacterEncoding("utf-8");
+                }
+                else {
+                    response.setContentType(contentType);
+                }
+            }
 
             if (skipContent) {
                 return;
@@ -132,6 +161,20 @@ public class ClassPathResourceFilter
         finally {
             closeQuietly(resourceStream);
         }
+    }
+
+    @Nullable
+    private static String detectContentType(String resourceName)
+    {
+        int dot = resourceName.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < resourceName.length()) {
+            String ext = resourceName.substring(dot + 1).toLowerCase(Locale.ROOT);
+            String known = MIME_TYPES.get(ext);
+            if (known != null) {
+                return known;
+            }
+        }
+        return URLConnection.guessContentTypeFromName(resourceName);
     }
 
     @Nullable

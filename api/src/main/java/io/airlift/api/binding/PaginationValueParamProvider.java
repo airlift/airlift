@@ -1,29 +1,23 @@
 package io.airlift.api.binding;
 
 import io.airlift.api.ApiPagination;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.server.model.Parameter;
-import org.glassfish.jersey.server.spi.internal.ValueParamProvider;
+import io.airlift.jaxrs.netty.routing.CustomParameterProvider;
+import io.airlift.jaxrs.netty.routing.ParameterExtractor;
 
-import java.util.function.Function;
+import java.lang.reflect.Parameter;
+import java.util.Optional;
 
 import static io.airlift.api.internals.Mappers.buildPagination;
 
 class PaginationValueParamProvider
-        implements ValueParamProvider
+        implements CustomParameterProvider
 {
     @Override
-    public Function<ContainerRequest, ?> getValueProvider(Parameter parameter)
+    public Optional<ParameterExtractor> resolve(Parameter parameter)
     {
-        if (ApiPagination.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> buildPagination(containerRequest.getUriInfo());
+        if (ApiPagination.class.isAssignableFrom(parameter.getType())) {
+            return Optional.of((requestContext, _, _, _) -> buildPagination(requestContext.getUriInfo()));
         }
-        return null;
-    }
-
-    @Override
-    public PriorityType getPriority()
-    {
-        return Priority.HIGH;
+        return Optional.empty();
     }
 }

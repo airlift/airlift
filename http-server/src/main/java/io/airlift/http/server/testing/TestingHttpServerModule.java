@@ -29,8 +29,10 @@ import io.airlift.http.server.HttpServerInfoProvider;
 import io.airlift.http.server.HttpsConfig;
 import io.airlift.http.server.LocalAnnouncementHttpServerInfo;
 import io.airlift.http.server.ServerFeature;
+import io.airlift.http.server.netty.NettyHttpHandlerFactory;
 import jakarta.annotation.Nullable;
 import jakarta.servlet.Filter;
+import jakarta.servlet.Servlet;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
@@ -110,6 +112,8 @@ public class TestingHttpServerModule
         newSetBinder(binder, qualifiedKey(ServerFeature.class));
         newSetBinder(binder, qualifiedKey(Filter.class));
         newSetBinder(binder, qualifiedKey(HttpResourceBinding.class));
+        newOptionalBinder(binder, qualifiedKey(Servlet.class));
+        newOptionalBinder(binder, qualifiedKey(NettyHttpHandlerFactory.class));
 
         newOptionalBinder(binder, qualifiedKey(HttpConfig.class));
         newOptionalBinder(binder, qualifiedKey(HttpsConfig.class));

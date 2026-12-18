@@ -12,6 +12,7 @@ import io.airlift.http.server.HttpServerConfig;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.HttpsConfig;
 import io.airlift.http.server.ServerFeature;
+import io.airlift.http.server.netty.NettyHttpHandlerFactory;
 import io.airlift.node.NodeInfo;
 import jakarta.servlet.Filter;
 import jakarta.servlet.Servlet;
@@ -54,7 +55,8 @@ class TestingHttpServerProvider
                     injector.getInstance(qualifiedKey(HttpServerConfig.class)),
                     injector.getInstance(qualifiedKey(new TypeLiteral<Optional<HttpConfig>>() {})),
                     injector.getInstance(qualifiedKey(new TypeLiteral<Optional<HttpsConfig>>() {})),
-                    injector.getInstance(qualifiedKey(Servlet.class)),
+                    injector.getInstance(qualifiedKey(new TypeLiteral<Optional<Servlet>>() {})),
+                    injector.getInstance(qualifiedKey(new TypeLiteral<Optional<NettyHttpHandlerFactory>>() {})),
                     injector.getInstance(qualifiedKey(new TypeLiteral<Set<Filter>>() {})),
                     injector.getInstance(qualifiedKey(new TypeLiteral<Set<HttpResourceBinding>>() {})),
                     injector.getInstance(qualifiedKey(new TypeLiteral<Set<ServerFeature>>() {})),

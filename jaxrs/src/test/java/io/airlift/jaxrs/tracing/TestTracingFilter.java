@@ -1,5 +1,11 @@
 package io.airlift.jaxrs.tracing;
 
+import io.airlift.jaxrs.netty.context.NettyContainerRequestContext;
+import io.airlift.jaxrs.netty.context.NettyHttpHeaders;
+import io.airlift.jaxrs.netty.context.NettySecurityContext;
+import io.airlift.jaxrs.netty.context.NettyUriInfo;
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
@@ -7,49 +13,46 @@ import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.semconv.CodeAttributes;
 import io.opentelemetry.semconv.HttpAttributes;
-import org.glassfish.jersey.internal.MapPropertiesDelegate;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.server.ExtendedUriInfo;
-import org.glassfish.jersey.server.internal.routing.RoutingContext;
-import org.glassfish.jersey.uri.UriTemplate;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class TestTracingFilter
 {
-    private static final Pattern PATTERN = Pattern.compile("/v1/service/(.*)");
-
     @Test
     public void testRoute()
     {
         // matched templates arrive in reverse matching order, most recently matched first
-        assertThat(TracingFilter.route(templates())).isEmpty();
-        assertThat(TracingFilter.route(templates("/"))).isEmpty();
-        assertThat(TracingFilter.route(templates("/{id}", "/v1/service/"))).isEqualTo("/v1/service/{id}");
-        assertThat(TracingFilter.route(templates("details", "/{id}", "/v1/service"))).isEqualTo("/v1/service/{id}/details");
+        assertThat(TracingFilter.route(List.of())).isEmpty();
+        assertThat(TracingFilter.route(List.of("/"))).isEmpty();
+        assertThat(TracingFilter.route(List.of("/{id}", "/v1/service/"))).isEqualTo("/v1/service/{id}");
+        assertThat(TracingFilter.route(List.of("details", "/{id}", "/v1/service"))).isEqualTo("/v1/service/{id}/details");
     }
 
     @Test
     public void testSpanUpdated()
     {
-        ContainerRequest request = createRequest();
-        RoutingContext routingContext = (RoutingContext) request.getUriInfo();
-        Matcher matcher = PATTERN.matcher("/v1/service/42");
-        assertThat(matcher.matches()).isTrue();
-        // pushTemplates consumes one match result per template
-        routingContext.pushMatchResult(matcher);
-        routingContext.pushMatchResult(matcher);
-        routingContext.pushTemplates(new UriTemplate("/v1/service"), new UriTemplate("/{id}"));
+        NettyUriInfo uriInfo = new NettyUriInfo(
+                URI.create("http://testing/"),
+                "/v1/service/42",
+                null,
+                Map.of("id", "42"),
+                "/v1/service/{id}",
+                new Object());
+        NettyContainerRequestContext request = new NettyContainerRequestContext(
+                "GET",
+                uriInfo,
+                new NettyHttpHeaders(new DefaultHttpHeaders()),
+                Unpooled.EMPTY_BUFFER,
+                new NettySecurityContext(false));
         TestingSpan span = new TestingSpan(true);
         request.setProperty(TracingFilter.REQUEST_SPAN, span);
 
@@ -64,7 +67,7 @@ public class TestTracingFilter
     @Test
     public void testNonRecordingSpanIgnored()
     {
-        ContainerRequest request = createRequestWithoutUriInfo();
+        ContainerRequestContext request = createRequestWithoutUriInfo();
         TestingSpan span = new TestingSpan(false);
         request.setProperty(TracingFilter.REQUEST_SPAN, span);
 
@@ -81,41 +84,23 @@ public class TestTracingFilter
         new TracingFilter("TestingResource", "testingMethod").filter(createRequestWithoutUriInfo());
     }
 
-    private static ContainerRequest createRequest()
-    {
-        return new ContainerRequest(
-                URI.create("http://testing/"),
-                URI.create("http://testing/v1/service/42"),
-                "GET",
-                null,
-                new MapPropertiesDelegate(),
-                null);
-    }
-
     // fails if the filter tries to compute the route
-    private static ContainerRequest createRequestWithoutUriInfo()
+    private static ContainerRequestContext createRequestWithoutUriInfo()
     {
-        return new ContainerRequest(
-                URI.create("http://testing/"),
-                URI.create("http://testing/v1/service/42"),
-                "GET",
-                null,
-                new MapPropertiesDelegate(),
-                null)
-        {
-            @Override
-            public ExtendedUriInfo getUriInfo()
-            {
-                throw new AssertionError("route should not be computed");
-            }
-        };
-    }
-
-    private static List<UriTemplate> templates(String... templates)
-    {
-        return Stream.of(templates)
-                .map(UriTemplate::new)
-                .toList();
+        Map<String, Object> properties = new HashMap<>();
+        return (ContainerRequestContext) Proxy.newProxyInstance(
+                TestTracingFilter.class.getClassLoader(),
+                new Class<?>[] {ContainerRequestContext.class},
+                (_, method, args) -> switch (method.getName()) {
+                    case "getProperty" -> properties.get((String) args[0]);
+                    case "setProperty" -> {
+                        properties.put((String) args[0], args[1]);
+                        yield null;
+                    }
+                    case "getMethod" -> "GET";
+                    case "getUriInfo" -> throw new AssertionError("route should not be computed");
+                    default -> null;
+                });
     }
 
     private static class TestingSpan

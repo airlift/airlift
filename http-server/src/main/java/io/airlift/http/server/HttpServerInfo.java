@@ -18,11 +18,13 @@ package io.airlift.http.server;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.inject.Inject;
 import io.airlift.node.NodeInfo;
+import io.netty.channel.epoll.Epoll;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.StandardSocketOptions;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.channels.ServerSocketChannel;
@@ -37,6 +39,8 @@ public class HttpServerInfo
 
     private final ServerSocketChannel httpChannel;
     private final ServerSocketChannel httpsChannel;
+    private final boolean httpChannelReusePort;
+    private final boolean httpsChannelReusePort;
 
     @Inject
     public HttpServerInfo(HttpServerConfig config, Optional<HttpConfig> httpConfig, Optional<HttpsConfig> httpsConfig, NodeInfo nodeInfo)
@@ -44,11 +48,13 @@ public class HttpServerInfo
         if (config.isHttpEnabled()) {
             HttpConfig http = httpConfig.orElseThrow(() -> new IllegalArgumentException("httpConfig must be present when HTTP is enabled"));
             httpChannel = createChannel(nodeInfo.getBindIp(), http.getHttpPort(), http.getAcceptQueueSize());
+            httpChannelReusePort = http.getHttpPort() == 0 && isReusePortEnabled(httpChannel);
             httpUri = buildUri("http", nodeInfo.getInternalAddress(), port(httpChannel));
             httpExternalUri = buildUri("http", nodeInfo.getExternalAddress(), httpUri.getPort());
         }
         else {
             httpChannel = null;
+            httpChannelReusePort = false;
             httpUri = null;
             httpExternalUri = null;
         }
@@ -56,11 +62,13 @@ public class HttpServerInfo
         if (config.isHttpsEnabled()) {
             HttpsConfig https = httpsConfig.orElseThrow(() -> new IllegalArgumentException("httpsConfig must be present when HTTPS is enabled"));
             httpsChannel = createChannel(nodeInfo.getBindIp(), https.getHttpsPort(), https.getAcceptQueueSize());
+            httpsChannelReusePort = https.getHttpsPort() == 0 && isReusePortEnabled(httpsChannel);
             httpsUri = buildUri("https", nodeInfo.getInternalAddress(), port(httpsChannel));
             httpsExternalUri = buildUri("https", nodeInfo.getExternalAddress(), httpsUri.getPort());
         }
         else {
             httpsChannel = null;
+            httpsChannelReusePort = false;
             httpsUri = null;
             httpsExternalUri = null;
         }
@@ -96,6 +104,37 @@ public class HttpServerInfo
         return httpsChannel;
     }
 
+    boolean isHttpChannelReusePort()
+    {
+        return httpChannelReusePort;
+    }
+
+    boolean isHttpsChannelReusePort()
+    {
+        return httpsChannelReusePort;
+    }
+
+    void closeHttpChannel()
+    {
+        closeQuietly(httpChannel);
+    }
+
+    void closeHttpsChannel()
+    {
+        closeQuietly(httpsChannel);
+    }
+
+    private static void closeQuietly(ServerSocketChannel channel)
+    {
+        if (channel != null && channel.isOpen()) {
+            try {
+                channel.close();
+            }
+            catch (IOException ignored) {
+            }
+        }
+    }
+
     private static URI buildUri(String scheme, String host, int port)
     {
         try {
@@ -117,11 +156,29 @@ public class HttpServerInfo
         }
     }
 
+    private static boolean isReusePortEnabled(ServerSocketChannel channel)
+    {
+        try {
+            return channel.supportedOptions().contains(StandardSocketOptions.SO_REUSEPORT)
+                    && Boolean.TRUE.equals(channel.getOption(StandardSocketOptions.SO_REUSEPORT));
+        }
+        catch (IOException | UnsupportedOperationException e) {
+            return false;
+        }
+    }
+
     private static ServerSocketChannel createChannel(InetAddress address, int port, int acceptQueueSize)
     {
         try {
             ServerSocketChannel channel = ServerSocketChannel.open();
             channel.socket().setReuseAddress(true);
+            if (port == 0 && Epoll.isAvailable() && channel.supportedOptions().contains(StandardSocketOptions.SO_REUSEPORT)) {
+                try {
+                    channel.setOption(StandardSocketOptions.SO_REUSEPORT, true);
+                }
+                catch (IOException | UnsupportedOperationException ignored) {
+                }
+            }
             channel.socket().bind(new InetSocketAddress(address, port), acceptQueueSize);
             return channel;
         }

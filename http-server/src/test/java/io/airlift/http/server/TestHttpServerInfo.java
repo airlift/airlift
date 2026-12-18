@@ -17,11 +17,13 @@ package io.airlift.http.server;
 
 import io.airlift.node.NodeConfig;
 import io.airlift.node.NodeInfo;
+import jakarta.servlet.http.HttpServlet;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.URI;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.airlift.testing.Closeables.closeAll;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +61,39 @@ public class TestHttpServerInfo
         assertThat(httpServerInfo.getHttpsExternalUri()).isEqualTo(new URI("https://[2001:db8::2:1]:" + httpsPort));
 
         closeChannels(httpServerInfo);
+    }
+
+    @Test
+    public void testEphemeralPortHandoffClosesReservedChannelAfterBind()
+            throws Exception
+    {
+        NodeInfo nodeInfo = new NodeInfo(new NodeConfig().setEnvironment("test"));
+        HttpServerConfig serverConfig = new HttpServerConfig().setHttpEnabled(true);
+        HttpConfig httpConfig = new HttpConfig().setHttpPort(0);
+        HttpServerInfo httpServerInfo = new HttpServerInfo(serverConfig, Optional.of(httpConfig), Optional.empty(), nodeInfo);
+
+        assertThat(httpServerInfo.getHttpChannel().isOpen()).isTrue();
+        HttpServer server = new HttpServer(
+                "handoff-test",
+                httpServerInfo,
+                nodeInfo,
+                serverConfig,
+                Optional.of(httpConfig),
+                Optional.empty(),
+                new HttpServlet() {},
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                HttpServer.ClientCertificate.NONE,
+                Optional.empty(),
+                Optional.empty());
+        server.start();
+        try {
+            assertThat(httpServerInfo.getHttpChannel().isOpen()).isFalse();
+        }
+        finally {
+            server.stop();
+        }
     }
 
     static void closeChannels(HttpServerInfo info)

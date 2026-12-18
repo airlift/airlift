@@ -40,7 +40,6 @@ import jakarta.servlet.Servlet;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.eclipse.jetty.server.Server;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,7 +61,6 @@ import java.net.URI;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ScheduledExecutorService;
 
 import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
@@ -226,31 +224,33 @@ public class TestHttpServerModule
     public void testStopCompletesCleanupAndPreservesFailureOrder()
             throws Exception
     {
-        Server server = mock(Server.class);
-        ScheduledExecutorService scheduledExecutor = mock(ScheduledExecutorService.class);
+        AutoCloseable step1 = mock(AutoCloseable.class);
+        AutoCloseable step2 = mock(AutoCloseable.class);
+        AutoCloseable step3 = mock(AutoCloseable.class);
         RuntimeException stopFailure = new RuntimeException("stop failure");
         RuntimeException destroyFailure = new RuntimeException("destroy failure");
         RuntimeException shutdownFailure = new RuntimeException("shutdown failure");
-        doThrow(stopFailure).when(server).stop();
-        doThrow(destroyFailure).when(server).destroy();
-        doThrow(shutdownFailure).when(scheduledExecutor).shutdown();
+        doThrow(stopFailure).when(step1).close();
+        doThrow(destroyFailure).when(step2).close();
+        doThrow(shutdownFailure).when(step3).close();
 
-        assertThatThrownBy(() -> HttpServer.stopServer(server, scheduledExecutor))
+        assertThatThrownBy(() -> HttpServer.stopServer(step1, step2, step3))
                 .isSameAs(stopFailure)
                 .hasSuppressedException(destroyFailure)
                 .hasSuppressedException(shutdownFailure);
 
-        InOrder cleanupOrder = inOrder(server, scheduledExecutor);
-        cleanupOrder.verify(server).stop();
-        cleanupOrder.verify(server).destroy();
-        cleanupOrder.verify(scheduledExecutor).shutdown();
+        InOrder cleanupOrder = inOrder(step1, step2, step3);
+        cleanupOrder.verify(step1).close();
+        cleanupOrder.verify(step2).close();
+        cleanupOrder.verify(step3).close();
 
-        Server selfSuppressingServer = mock(Server.class);
+        AutoCloseable selfSuppressing1 = mock(AutoCloseable.class);
+        AutoCloseable selfSuppressing2 = mock(AutoCloseable.class);
         RuntimeException repeatedFailure = new RuntimeException("repeated failure");
-        doThrow(repeatedFailure).when(selfSuppressingServer).stop();
-        doThrow(repeatedFailure).when(selfSuppressingServer).destroy();
+        doThrow(repeatedFailure).when(selfSuppressing1).close();
+        doThrow(repeatedFailure).when(selfSuppressing2).close();
 
-        assertThatThrownBy(() -> HttpServer.stopServer(selfSuppressingServer, null))
+        assertThatThrownBy(() -> HttpServer.stopServer(selfSuppressing1, selfSuppressing2, null))
                 .isSameAs(repeatedFailure)
                 .hasNoSuppressedExceptions();
     }
