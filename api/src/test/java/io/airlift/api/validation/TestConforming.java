@@ -3,6 +3,7 @@ package io.airlift.api.validation;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
@@ -14,16 +15,21 @@ import io.airlift.api.ApiEnumNamingFormat;
 import io.airlift.api.ApiEnumValueResolver;
 import io.airlift.api.ApiFilter;
 import io.airlift.api.ApiGet;
+import io.airlift.api.ApiJsonList;
 import io.airlift.api.ApiJsonNode;
 import io.airlift.api.ApiList;
+import io.airlift.api.ApiMultiPart.ApiMultiPartForm;
+import io.airlift.api.ApiMultiPart.ApiMultiPartFormWithResource;
 import io.airlift.api.ApiOrderBy;
 import io.airlift.api.ApiParameter;
+import io.airlift.api.ApiPatch;
 import io.airlift.api.ApiPolyResource;
 import io.airlift.api.ApiResource;
 import io.airlift.api.ApiService;
 import io.airlift.api.ApiServiceTrait;
 import io.airlift.api.ApiServiceType;
 import io.airlift.api.ApiStringId;
+import io.airlift.api.ApiUpdate;
 import io.airlift.api.ServiceType;
 import io.airlift.api.binding.ApiModule;
 import io.airlift.api.binding.PolyResourceModule;
@@ -143,7 +149,26 @@ public class TestConforming
     public void testBadPatch()
     {
         ModelServices services = ApiBuilder.apiBuilder().add(ServiceWithBadPatch.class).build().modelServices();
-        assertThat(services.errors()).hasSize(1).first().matches(s -> s.contains("not a valid resource type"));
+        assertThat(services.errors()).hasSize(2)
+                .anyMatch(s -> s.contains("not a valid resource type"))
+                .anyMatch(s -> s.contains("cannot be patched because it is not a JSON object with fields"));
+    }
+
+    @Test
+    public void testPatchWithoutFields()
+    {
+        Map<Class<?>, String> patchTargets = ImmutableMap.<Class<?>, String>builder()
+                .put(JsonListPatchService.class, "io.airlift.api.ApiJsonList")
+                .put(JsonValuePatchService.class, "io.airlift.api.validation.TestConforming$StringValue")
+                .put(OptionalPatchService.class, "java.util.Optional<io.airlift.api.validation.Thing>")
+                .put(MultiPartPatchService.class, "io.airlift.api.ApiMultiPart$ApiMultiPartForm<io.airlift.api.validation.Thing>")
+                .put(MultiPartWithResourcePatchService.class, "io.airlift.api.ApiMultiPart$ApiMultiPartFormWithResource<io.airlift.api.validation.Thing>")
+                .put(ListPatchService.class, "java.util.List<io.airlift.api.validation.Thing>")
+                .buildOrThrow();
+        patchTargets.forEach((service, target) -> {
+            ModelServices services = ApiBuilder.apiBuilder().add(service).build().modelServices();
+            assertThat(services.errors()).hasSize(1).first().matches(s -> s.startsWith(target + " cannot be patched because it is not a JSON object with fields"));
+        });
     }
 
     @Test
@@ -899,6 +924,51 @@ public class TestConforming
         {
             return null;
         }
+    }
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class JsonListPatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<ApiJsonList> patch) {}
+    }
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class JsonValuePatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<StringValue> patch) {}
+    }
+
+    @ApiResource(name = "stringValue", description = "String value resource")
+    public record StringValue(@JsonValue String value) {}
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class OptionalPatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<Optional<Thing>> patch) {}
+    }
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class MultiPartPatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<ApiMultiPartForm<Thing>> patch) {}
+    }
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class MultiPartWithResourcePatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<ApiMultiPartFormWithResource<Thing>> patch) {}
+    }
+
+    @ApiService(type = ServiceType.class, name = "service", description = "A service")
+    public static class ListPatchService
+    {
+        @ApiUpdate(description = "dummy")
+        public void update(ApiPatch<List<Thing>> patch) {}
     }
 
     @ApiService(type = EnumServiceType.class, name = "enum", description = "enum")
