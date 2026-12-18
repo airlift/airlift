@@ -95,6 +95,14 @@ public class TestPatch
     }
 
     @Test
+    public void testTrailingContent()
+    {
+        StringResponse response = httpClient.execute(buildRequest("{\"mainItem\": \"first\"} {\"mainItem\": \"second\"}"), createStringResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(400);
+        assertThat(response.getBody()).contains("Trailing token");
+    }
+
+    @Test
     public void testValueMappingSupplier()
     {
         Something oldValue = new Something("first", 1);

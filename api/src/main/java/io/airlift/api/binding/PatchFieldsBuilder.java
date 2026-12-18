@@ -4,6 +4,7 @@ import com.google.inject.Inject;
 import io.airlift.api.ApiPatch;
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
@@ -30,8 +31,9 @@ public class PatchFieldsBuilder
     {
         JsonNode node;
         // Do not close underlying stream after mapping
-        try (JsonParser jsonParser = jsonMapper.reader().without(AUTO_CLOSE_SOURCE).createParser(entityStream)) {
-            node = jsonParser.readValueAsTree();
+        ObjectReader reader = jsonMapper.reader().without(AUTO_CLOSE_SOURCE);
+        try (JsonParser jsonParser = reader.createParser(entityStream)) {
+            node = reader.readTree(jsonParser);
         }
         catch (Exception e) {
             return JaxrsMapper.mapException(e);
