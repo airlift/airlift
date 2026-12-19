@@ -53,7 +53,6 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.eclipse.jetty.util.VirtualThreads;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -75,11 +74,9 @@ import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static io.airlift.http.server.HttpServerBinder.httpServerBinder;
-import static io.airlift.http.server.ServerFeature.VIRTUAL_THREADS;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
@@ -387,9 +384,7 @@ public abstract class AbstractTestTestingHttpServer
 
     private void skipUnlessJdkHasVirtualThreads()
     {
-        if (serverFeatures.contains(VIRTUAL_THREADS) && !VirtualThreads.areSupported()) {
-            abort("Virtual threads are not supported");
-        }
+        // Virtual threads are standard on JDK 25
     }
 
     private static void assertResource(URI baseUri, HttpClient client, String path, String contents)

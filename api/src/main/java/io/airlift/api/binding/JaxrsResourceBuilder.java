@@ -16,19 +16,17 @@ import io.airlift.api.model.ModelMethod;
 import io.airlift.api.model.ModelResource;
 import io.airlift.api.model.ModelService;
 import io.airlift.api.model.ModelServiceMetadata;
-import io.airlift.api.model.ModelServiceType;
 import io.airlift.api.model.ModelServices;
 import io.airlift.api.openapi.OpenApiFilter;
 import io.airlift.api.openapi.OpenApiMetadata;
 import io.airlift.api.openapi.OpenApiProvider;
 import io.airlift.api.validation.ValidationContext;
 import io.airlift.jaxrs.JaxrsBinder;
+import io.airlift.jaxrs.netty.routing.ProgrammaticRoute;
 import io.airlift.log.Logger;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.MediaType;
-import org.glassfish.jersey.server.model.Resource;
-import org.glassfish.jersey.server.model.ResourceMethod;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.annotation.Annotation;
@@ -104,7 +102,6 @@ class JaxrsResourceBuilder
         jaxrsBinder.bind(SpecialApiTypeValueParamProvider.class, specialApiTypeValueParamProvider());
         jaxrsBinder.bind(ApiCancellationValueParamProvider.class);
         jaxrsBinder.bind(PaginationValueParamProvider.class);
-        jaxrsBinder.bind(JaxrsBindingBridge.class, jaxrsBindingBridgeProvider());
         jaxrsBinder.bind(JaxrsMapper.class, jaxrsMapperProvider());
         jaxrsBinder.bind(ApiStreamResponseWriter.class);
         jaxrsBinder.bind(JaxrsStatusValidator.class, jaxrsStatusValidatorProvider());
@@ -113,7 +110,8 @@ class JaxrsResourceBuilder
     void bindService(ModelService service)
     {
         bindServiceClass(service);
-        jaxrsBinder.bindInstance(buildService(service));
+        Provider<?> serviceInstanceProvider = bindingProvider.get(service.serviceClass());
+        jaxrsBinder.bindProvider(() -> buildServiceRoutes(service, serviceInstanceProvider.get()));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -130,37 +128,40 @@ class JaxrsResourceBuilder
         servicesBinder.addBinding(service).to(serviceKey).in(Scopes.SINGLETON);
     }
 
-    private Resource buildService(ModelService service)
+    private List<ProgrammaticRoute> buildServiceRoutes(ModelService service, Object serviceInstance)
     {
-        Resource.Builder builder = Resource.builder();
         ApiService apiService = service.serviceClass().getDeclaredAnnotation(ApiService.class);
-        builder.path(buildServicePath(ModelServiceMetadata.map(apiService)));
+        String servicePath = buildServicePath(ModelServiceMetadata.map(apiService));
+        ImmutableList.Builder<ProgrammaticRoute> routes = ImmutableList.builder();
         for (ModelMethod method : service.methods()) {
-            buildMethod(builder, service, method);
+            routes.add(buildMethodRoute(servicePath, service, serviceInstance, method));
         }
-        return builder.build();
+        return routes.build();
     }
 
-    private void buildMethod(Resource.Builder builder, ModelService service, ModelMethod method)
+    private ProgrammaticRoute buildMethodRoute(String servicePath, ModelService service, Object serviceInstance, ModelMethod method)
     {
         if (alreadyLogged.add(method)) {
             log.info("API %s %s %s#%s", method.httpMethod(), buildFullPath(service.service(), method, FOR_DISPLAY), service.serviceClass().getSimpleName(), method.method().getName());
         }
 
-        Resource.Builder childBuilder = builder.addChildResource(buildMethodPath(method, FOR_BINDING));
-        ResourceMethod.Builder methodBuilder = childBuilder.addMethod(method.httpMethod());
+        String methodPath = buildMethodPath(method, FOR_BINDING);
+        String fullPath = methodPath.isEmpty() ? servicePath : servicePath + "/" + methodPath;
+
+        ProgrammaticRoute.Builder routeBuilder = ProgrammaticRoute.builder(fullPath, method.httpMethod(), serviceInstance, method.method());
         switch (method.methodType()) {
-            case GET -> methodBuilder.produces(getResponseType(method.returnType()));
-            case LIST, DELETE -> methodBuilder.produces(APPLICATION_JSON_TYPE);
+            case GET -> routeBuilder.produces(getResponseType(method.returnType()));
+            case LIST, DELETE -> routeBuilder.produces(APPLICATION_JSON_TYPE);
             case CREATE, UPDATE -> {
                 boolean isMultiPartForm = method.requestBody().map(requestBody -> requestBody.modifiers().contains(IS_MULTIPART_FORM)).orElse(false);
-                methodBuilder.consumes(isMultiPartForm ? MULTIPART_FORM_DATA_TYPE : APPLICATION_JSON_TYPE).produces(getResponseType(method.returnType()));
+                routeBuilder.consumes(isMultiPartForm ? MULTIPART_FORM_DATA_TYPE : APPLICATION_JSON_TYPE)
+                        .produces(getResponseType(method.returnType()));
             }
         }
         if (isCancellable(method)) {
-            methodBuilder.managedAsync();
+            routeBuilder.managedAsync(true);
         }
-        methodBuilder.handledBy(service.serviceClass(), method.method());
+        return routeBuilder.build();
     }
 
     static boolean isCancellable(ModelMethod method)
@@ -208,16 +209,6 @@ class JaxrsResourceBuilder
         Provider<Map<Class<? extends ApiId<?, ?>>, ApiIdLookup<? extends ApiId<?, ?>>>> idLookups = bindingProvider.get(new TypeLiteral<>() {});
         Provider<JsonMapper> jsonMapper = bindingProvider.getUnqualified(JsonMapper.class);
         return () -> new SpecialApiTypeValueParamProvider(idLookups.get(), jsonMapper.get());
-    }
-
-    private Provider<JaxrsBindingBridge> jaxrsBindingBridgeProvider()
-    {
-        Provider<Map<ModelService, Object>> services = bindingProvider.get(new TypeLiteral<>() {});
-        Provider<Set<ModelServiceType>> serviceTypes = bindingProvider.get(new TypeLiteral<>() {});
-        Provider<Optional<OpenApiProvider>> openApiProvider = bindingProvider.get(new TypeLiteral<>() {});
-        Provider<Optional<OpenApiFilter>> openApiFilter = bindingProvider.get(new TypeLiteral<>() {});
-        Provider<Optional<OpenApiMetadata>> openApiMetadata = bindingProvider.get(new TypeLiteral<>() {});
-        return () -> new JaxrsBindingBridge(services.get(), serviceTypes.get(), openApiProvider.get(), openApiFilter.get(), openApiMetadata.get());
     }
 
     private Provider<JaxrsMapper> jaxrsMapperProvider()

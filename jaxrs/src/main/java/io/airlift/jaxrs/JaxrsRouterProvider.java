@@ -3,23 +3,24 @@ package io.airlift.jaxrs;
 import com.google.inject.Inject;
 import com.google.inject.Injector;
 import com.google.inject.Provider;
-import jakarta.servlet.Servlet;
-import org.glassfish.jersey.server.ResourceConfig;
-import org.glassfish.jersey.servlet.ServletContainer;
+import com.google.inject.TypeLiteral;
+import io.airlift.jaxrs.netty.routing.JaxrsRouter;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.airlift.jaxrs.BinderUtils.qualifiedKey;
 import static java.util.Objects.requireNonNull;
 
-public class JaxrsServletProvider
-        implements Provider<Servlet>
+public class JaxrsRouterProvider
+        implements Provider<JaxrsRouter>
 {
     private final Optional<Class<? extends Annotation>> qualifier;
     private Injector injector;
 
-    public JaxrsServletProvider(Optional<Class<? extends Annotation>> qualifier)
+    public JaxrsRouterProvider(Optional<Class<? extends Annotation>> qualifier)
     {
         this.qualifier = requireNonNull(qualifier, "qualifier is null");
     }
@@ -31,8 +32,10 @@ public class JaxrsServletProvider
     }
 
     @Override
-    public Servlet get()
+    public JaxrsRouter get()
     {
-        return new ServletContainer(injector.getInstance(qualifiedKey(qualifier, ResourceConfig.class)));
+        Set<Object> singletons = injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Set<Object>>() {}));
+        JsonMapper jsonMapper = injector.getInstance(JsonMapper.class);
+        return JaxrsRouter.fromComponents(jsonMapper, singletons);
     }
 }

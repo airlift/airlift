@@ -39,8 +39,6 @@ import static com.google.common.net.HttpHeaders.CONTENT_LENGTH;
 import static com.google.common.net.HttpHeaders.USER_AGENT;
 import static java.util.Locale.ENGLISH;
 import static java.util.Objects.requireNonNull;
-import static org.eclipse.jetty.ee11.servlet.ServletContextRequest.SSL_CIPHER_SUITE;
-import static org.eclipse.jetty.ee11.servlet.ServletContextRequest.SSL_SESSION_ID;
 
 public final class TracingServletFilter
         extends HttpFilter
@@ -49,6 +47,8 @@ public final class TracingServletFilter
     static final AttributeKey<Boolean> EXCEPTION_ESCAPED = AttributeKey.booleanKey("exception.escaped");
     static final String REQUEST_SPAN = "airlift.trace-span";
     private static final String BAGGAGE_ATTRIBUTE_PREFIX = "baggage.";
+    private static final String SSL_CIPHER_SUITE = "jakarta.servlet.request.cipher_suite";
+    private static final String SSL_SESSION_ID = "jakarta.servlet.request.ssl_session_id";
 
     private final TextMapPropagator propagator;
     private final Tracer tracer;
@@ -65,6 +65,11 @@ public final class TracingServletFilter
         // io.airlift.tracing.Tracing.noopTracer() create tracers; if a different noop
         // implementation is bound, the filter simply stays active.
         this.tracingDisabled = tracer == TracerProvider.noop().get("noop") && propagator.fields().isEmpty();
+    }
+
+    public boolean isTracingDisabled()
+    {
+        return tracingDisabled;
     }
 
     public static void updateRequestSpan(HttpServletRequest request, Consumer<Span> spanConsumer)

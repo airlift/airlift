@@ -15,15 +15,12 @@
  */
 package io.airlift.http.server;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import io.airlift.units.Duration;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Size;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
 import java.util.Map;
 
 import static io.airlift.configuration.testing.ConfigAssertions.assertDeprecatedEquivalence;
@@ -48,7 +45,7 @@ public class TestHttpsConfig
                 .setHttpsSelectorThreads(null)
                 .setSecureRandomAlgorithm(null)
                 .setHttpsIncludedCipherSuites("")
-                .setHttpsExcludedCipherSuites(join(",", getJettyDefaultExcludedCiphers()))
+                .setHttpsExcludedCipherSuites(join(",", HttpsConfig.DEFAULT_EXCLUDED_CIPHER_SUITES))
                 .setSslSessionTimeout(new Duration(4, HOURS))
                 .setSslSessionCacheSize(10_000)
                 .setKeystorePath(null)
@@ -148,10 +145,5 @@ public class TestHttpsConfig
         assertValidates(
                 new HttpsConfig()
                         .setAutomaticHttpsSharedSecret("a".repeat(32)));
-    }
-
-    private static List<String> getJettyDefaultExcludedCiphers()
-    {
-        return ImmutableList.copyOf(new SslContextFactory.Server().getExcludeCipherSuites());
     }
 }

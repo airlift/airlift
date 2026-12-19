@@ -112,9 +112,9 @@ public class InternalFilter
 
                 case McpIdentity.Unauthenticated unauthenticated -> {
                     response.setContentType(APPLICATION_JSON);
-                    response.sendError(SC_UNAUTHORIZED, unauthenticated.message());
                     unauthenticated.authenticateHeaders()
                             .forEach(header -> response.addHeader(WWW_AUTHENTICATE, header));
+                    response.sendError(SC_UNAUTHORIZED, unauthenticated.message());
                 }
 
                 case McpIdentity.Unauthorized unauthorized -> {

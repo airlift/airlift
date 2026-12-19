@@ -82,6 +82,7 @@ public class HttpServerConfig
     private Duration stopTimeout = new Duration(0, SECONDS);
     private DataSize maxRequestHeaderSize;
     private DataSize maxResponseHeaderSize;
+    private DataSize maxRequestBodySize;
     private DataSize outputBufferSize;
     private int http2MaxConcurrentStreams = 16384;
     private DataSize http2InitialSessionReceiveWindowSize = DataSize.of(16, MEGABYTE);
@@ -322,6 +323,20 @@ public class HttpServerConfig
     public HttpServerConfig setMaxResponseHeaderSize(DataSize maxResponseHeaderSize)
     {
         this.maxResponseHeaderSize = maxResponseHeaderSize;
+        return this;
+    }
+
+    @MaxDataSize("2047MB")
+    public DataSize getMaxRequestBodySize()
+    {
+        return maxRequestBodySize;
+    }
+
+    @Config("http-server.max-request-body-size")
+    @ConfigDescription("Maximum allowed HTTP request body size")
+    public HttpServerConfig setMaxRequestBodySize(DataSize maxRequestBodySize)
+    {
+        this.maxRequestBodySize = maxRequestBodySize;
         return this;
     }
 

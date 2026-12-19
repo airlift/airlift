@@ -1,16 +1,14 @@
 package io.airlift.api.binding;
 
+import io.airlift.jaxrs.netty.routing.ManagedAsyncExecutorProvider;
 import io.opentelemetry.context.Context;
-import org.glassfish.jersey.server.ManagedAsyncExecutor;
-import org.glassfish.jersey.spi.ExecutorServiceProvider;
 
 import java.util.concurrent.ExecutorService;
 
 import static java.util.Objects.requireNonNull;
 
-@ManagedAsyncExecutor
 class ApiCancellableRequestExecutorProvider
-        implements ExecutorServiceProvider
+        implements ManagedAsyncExecutorProvider
 {
     private final ExecutorService executor;
 
@@ -24,7 +22,4 @@ class ApiCancellableRequestExecutorProvider
     {
         return executor;
     }
-
-    @Override
-    public void dispose(ExecutorService executorService) {}
 }

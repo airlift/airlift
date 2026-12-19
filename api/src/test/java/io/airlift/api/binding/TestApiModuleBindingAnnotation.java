@@ -39,6 +39,8 @@ import io.airlift.http.client.jetty.JettyHttpClient;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.HttpServerModule;
 import io.airlift.jaxrs.JaxrsModule;
+import io.airlift.jaxrs.netty.routing.JaxrsRouter;
+import io.airlift.jaxrs.netty.routing.ResourceMethodInvoker;
 import io.airlift.json.JsonModule;
 import io.airlift.node.testing.TestingNodeModule;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -47,9 +49,6 @@ import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.UriBuilder;
-import org.glassfish.jersey.server.ResourceConfig;
-import org.glassfish.jersey.server.model.Resource;
-import org.glassfish.jersey.server.model.ResourceMethod;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -59,7 +58,6 @@ import java.lang.annotation.Annotation;
 import java.lang.annotation.Retention;
 import java.net.URI;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -98,8 +96,8 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(apiMethods(injector.getInstance(ResourceConfig.class))).hasSize(1);
-            assertThat(apiMethods(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(JaxrsRouter.class))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)))).hasSize(1);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
@@ -121,8 +119,8 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(apiMethods(injector.getInstance(ResourceConfig.class))).isEmpty();
-            assertThat(apiMethods(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(JaxrsRouter.class))).isEmpty();
+            assertThat(apiMethods(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)))).hasSize(1);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
@@ -145,8 +143,8 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(methodsFor(injector.getInstance(ResourceConfig.class), OpenApiResource.class)).isEmpty();
-            assertThat(methodsFor(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)), OpenApiResource.class)).hasSize(2);
+            assertThat(methodsFor(injector.getInstance(JaxrsRouter.class), OpenApiResource.class)).isEmpty();
+            assertThat(methodsFor(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)), OpenApiResource.class)).hasSize(2);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
@@ -188,26 +186,16 @@ public class TestApiModuleBindingAnnotation
         assertSharedServiceServers(ALPHA_SHARED_SERVER, BETA_SHARED_SERVER);
     }
 
-    private static List<ResourceMethod> apiMethods(ResourceConfig resourceConfig)
+    private static List<ResourceMethodInvoker> apiMethods(JaxrsRouter router)
     {
-        return methodsFor(resourceConfig, DummyService.class);
+        return methodsFor(router, DummyService.class);
     }
 
-    private static List<ResourceMethod> methodsFor(ResourceConfig resourceConfig, Class<?> handlerClass)
+    private static List<ResourceMethodInvoker> methodsFor(JaxrsRouter router, Class<?> handlerClass)
     {
-        return allMethods(resourceConfig.getResources()).stream()
-                .filter(method -> method.getInvocable().getHandler().getHandlerClass().equals(handlerClass))
+        return router.getRegisteredInvokers().stream()
+                .filter(invoker -> invoker.getResourceInstance().getClass().equals(handlerClass))
                 .collect(toImmutableList());
-    }
-
-    private static List<ResourceMethod> allMethods(Iterable<Resource> resources)
-    {
-        List<ResourceMethod> methods = new ArrayList<>();
-        for (Resource resource : resources) {
-            methods.addAll(resource.getAllMethods());
-            methods.addAll(allMethods(resource.getChildResources()));
-        }
-        return methods;
     }
 
     private static OpenApiMetadata openApiMetadata(String basePath)

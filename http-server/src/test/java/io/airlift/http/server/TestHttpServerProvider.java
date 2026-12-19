@@ -36,6 +36,8 @@ import io.airlift.node.NodeInfo;
 import io.airlift.testing.TempFile;
 import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -45,7 +47,6 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,7 +57,6 @@ import org.junit.jupiter.api.parallel.Execution;
 import org.weakref.jmx.testing.TestingMBeanServer;
 
 import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
 import javax.security.auth.x500.X500Principal;
 
 import java.io.EOFException;
@@ -617,7 +617,7 @@ public class TestHttpServerProvider
     {
         config.setLogQueueSize(1);
         config.setLogImmediateFlush(true);
-        config.setShowStackTrace(false); // changes the body size to 391
+        config.setShowStackTrace(false); // response body is "Internal Server Error" (21 bytes)
 
         createServer(new ErrorServlet());
         server.start();
@@ -631,7 +631,7 @@ public class TestHttpServerProvider
         assertThat(logFile)
                 .content()
                 .hasLineCount(1)
-                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t391\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
+                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t21\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
     }
 
     @Test
@@ -736,9 +736,8 @@ public class TestHttpServerProvider
                 .setHttpsEnabled(true);
         httpServerInfo = createHttpServerInfo();
 
-        SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
-        sslContextFactory.setSslContext(createSslContextFromTestKeystore());
-        createServer(new DummyServlet(), Optional.of(sslContextFactory));
+        SslContext sslContext = createNettySslContextFromTestKeystore();
+        createServer(new DummyServlet(), Optional.of(sslContext));
 
         assertThat(server.getDaysUntilCertificateExpiration()).isNull();
     }
@@ -866,7 +865,7 @@ public class TestHttpServerProvider
         createServer(servlet, Optional.empty());
     }
 
-    private void createServer(HttpServlet servlet, Optional<SslContextFactory.Server> sslContextFactoryOverride)
+    private void createServer(HttpServlet servlet, Optional<SslContext> sslContextOverride)
     {
         try {
             server = new HttpServer(
@@ -882,7 +881,7 @@ public class TestHttpServerProvider
                     serverFeatures,
                     clientCertificate,
                     Optional.of(new TestingMBeanServer()),
-                    sslContextFactoryOverride);
+                    sslContextOverride);
             server.start();
         }
         catch (Exception e) {
@@ -906,7 +905,7 @@ public class TestHttpServerProvider
         return config.isHttpsEnabled() ? Optional.of(this.httpsConfig) : Optional.empty();
     }
 
-    private static SSLContext createSslContextFromTestKeystore()
+    private static SslContext createNettySslContextFromTestKeystore()
             throws Exception
     {
         KeyStore keyStore = KeyStore.getInstance("JKS");
@@ -917,9 +916,7 @@ public class TestHttpServerProvider
 
         KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         keyManagerFactory.init(keyStore, password);
-        SSLContext sslContext = SSLContext.getInstance("TLS");
-        sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
-        return sslContext;
+        return SslContextBuilder.forServer(keyManagerFactory).build();
     }
 
     private static void appendCertificate(File keyStoreFile, String alias)

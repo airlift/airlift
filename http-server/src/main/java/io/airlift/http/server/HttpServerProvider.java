@@ -20,21 +20,25 @@ import com.google.inject.Injector;
 import com.google.inject.Provider;
 import com.google.inject.TypeLiteral;
 import io.airlift.http.server.HttpServer.ClientCertificate;
+import io.airlift.http.server.HttpServerBinder.HttpResourceBinding;
+import io.airlift.http.server.netty.NettyHttpHandlerFactory;
 import io.airlift.node.NodeInfo;
+import io.netty.handler.ssl.SslContext;
+import jakarta.servlet.Filter;
 import jakarta.servlet.Servlet;
 
 import javax.management.MBeanServer;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static io.airlift.http.server.BinderUtils.qualifiedKey;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Provides an instance of a Jetty server ready to be configured with
- * com.google.inject.servlet.ServletModule
+ * Provides an instance of a Netty-backed HTTP server.
  */
 public class HttpServerProvider
         implements Provider<HttpServer>
@@ -72,15 +76,16 @@ public class HttpServerProvider
                     injector.getInstance(qualifiedKey(qualifier, HttpServerInfo.class)),
                     injector.getInstance(NodeInfo.class),
                     injector.getInstance(qualifiedKey(qualifier, HttpServerConfig.class)),
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})),
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})),
-                    injector.getInstance(qualifiedKey(qualifier, Servlet.class)),
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})),
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})),
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Optional<HttpConfig>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Optional<HttpsConfig>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Optional<Servlet>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Optional<NettyHttpHandlerFactory>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Set<Filter>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Set<HttpResourceBinding>>() {})),
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Set<ServerFeature>>() {})),
                     injector.getInstance(qualifiedKey(qualifier, ClientCertificate.class)),
                     mBeanServer,
-                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {})));
+                    injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<Optional<SslContext>>() {})));
             httpServer.start();
             return httpServer;
         }

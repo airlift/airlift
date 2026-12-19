@@ -6,12 +6,13 @@ import io.airlift.api.ApiService;
 import io.airlift.api.model.ModelMethod;
 import io.airlift.api.model.ModelService;
 import io.airlift.api.model.ModelServices;
+import io.airlift.jaxrs.netty.context.NettyContainerRequestContext;
+import io.airlift.jaxrs.netty.routing.ResourceMethodInvoker;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.server.model.ResourceMethod;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Type;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -55,18 +56,30 @@ public class JaxrsUtil
                         .map(modelService -> new ApiServiceWithMethod(modelService, modelMethod)));
     }
 
-    public static Optional<ModelMethod> findApiServiceFromMethod(ResourceMethod resourceMethod, ModelServices modelServices)
+    public static Optional<ModelMethod> findApiServiceFromMethod(ResourceMethodInvoker resourceMethod, ModelServices modelServices)
     {
         return findApiService(resourceMethod, modelServices);
     }
 
-    static Optional<ResourceMethod> findApiResourceMethod(ContainerRequestContext requestContext)
+    static Optional<ResourceMethodInvoker> findApiResourceMethod(ContainerRequestContext requestContext)
     {
-        ResourceMethod resourceMethod = ((ContainerRequest) requestContext).getUriInfo().getMatchedResourceMethod();
-        if (((resourceMethod != null) && (resourceMethod.getInvocable() != null) && (resourceMethod.getInvocable().getHandler().getHandlerClass().getDeclaredAnnotation(ApiService.class) != null))) {
-            return Optional.of(resourceMethod);
+        if (requestContext instanceof NettyContainerRequestContext nettyContext) {
+            ResourceMethodInvoker invoker = nettyContext.getMatchedInvoker();
+            if (invoker != null && hasApiServiceAnnotation(invoker.getResourceInstance().getClass())) {
+                return Optional.of(invoker);
+            }
         }
         return Optional.empty();
+    }
+
+    private static boolean hasApiServiceAnnotation(Class<?> clazz)
+    {
+        for (Class<?> current = clazz; current != null && current != Object.class; current = current.getSuperclass()) {
+            if (current.getDeclaredAnnotation(ApiService.class) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Optional<ModelService> findMethodToServiceAssociation(ModelServices modelServices, ModelMethod modelMethod)
@@ -75,9 +88,9 @@ public class JaxrsUtil
                 .filter(modelService -> modelService.methods().contains(method)).findFirst());
     }
 
-    private static Optional<ModelMethod> findApiService(ResourceMethod resourceMethod, ModelServices modelServices)
+    private static Optional<ModelMethod> findApiService(ResourceMethodInvoker resourceMethod, ModelServices modelServices)
     {
-        Method handlingMethod = resourceMethod.getInvocable().getHandlingMethod();
+        Method handlingMethod = resourceMethod.getMethod();
 
         return cache.computeIfAbsent(handlingMethod, _ -> modelServices.services()
                 .stream()
@@ -89,8 +102,16 @@ public class JaxrsUtil
     {
         return modelService.methods()
                 .stream()
-                .filter(modelMethod -> modelMethod.method().equals(handlingMethod))
+                .filter(modelMethod -> matchesMethod(modelMethod.method(), handlingMethod))
                 .findFirst();
+    }
+
+    private static boolean matchesMethod(Method declared, Method handling)
+    {
+        return declared.equals(handling)
+                || (declared.getName().equals(handling.getName())
+                && declared.getDeclaringClass().isAssignableFrom(handling.getDeclaringClass())
+                && Arrays.equals(declared.getParameterTypes(), handling.getParameterTypes()));
     }
 
     public record ApiServiceWithMethod(ModelService service, ModelMethod method)

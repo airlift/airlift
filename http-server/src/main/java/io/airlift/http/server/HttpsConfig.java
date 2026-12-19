@@ -11,7 +11,6 @@ import io.airlift.units.MinDuration;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
 
 import java.util.List;
 
@@ -22,6 +21,15 @@ import static java.util.concurrent.TimeUnit.MINUTES;
 
 public class HttpsConfig
 {
+    static final List<String> DEFAULT_EXCLUDED_CIPHER_SUITES = ImmutableList.of(
+            "^.*_(MD5|SHA|SHA1)$",
+            "^TLS_RSA_.*$",
+            "^TLS_DH_.*$",
+            "^TLS_DHE_.*$",
+            "^SSL_.*$",
+            "^.*_NULL_.*$",
+            "^.*_anon_.*$");
+
     private static final Splitter CIPHER_SPLITTER = Splitter.on(',').trimResults().omitEmptyStrings();
 
     private int httpsPort = 8443;
@@ -40,7 +48,7 @@ public class HttpsConfig
     private Duration sslContextRefreshTime = new Duration(1, MINUTES);
     private String automaticHttpsSharedSecret;
 
-    private List<String> excludedCipherSuites = ImmutableList.copyOf(new SslContextFactory.Server().getExcludeCipherSuites());
+    private List<String> excludedCipherSuites = DEFAULT_EXCLUDED_CIPHER_SUITES;
 
     private Duration sslSessionTimeout = new Duration(4, HOURS);
     private int sslSessionCacheSize = 10_000;
@@ -248,7 +256,7 @@ public class HttpsConfig
     }
 
     @Config("http-server.https.excluded-cipher")
-    @ConfigDescription("Setting this config property overwrites Jetty's default excluded cipher suites")
+    @ConfigDescription("Setting this config property overwrites the default excluded cipher suites")
     public HttpsConfig setHttpsExcludedCipherSuites(String excludedCipherSuites)
     {
         this.excludedCipherSuites = CIPHER_SPLITTER.splitToList(requireNonNull(excludedCipherSuites, "excludedCipherSuites is null"));
