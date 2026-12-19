@@ -59,6 +59,7 @@ import static io.airlift.bootstrap.FuzzyMatcher.findSimilar;
 import static io.airlift.configuration.ConfigurationLoader.getSystemProperties;
 import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
 import static io.airlift.configuration.TomlConfiguration.createTomlConfiguration;
+import static io.airlift.configuration.secrets.SecretsResolver.containsSecretReference;
 import static java.lang.Boolean.parseBoolean;
 import static java.util.Objects.requireNonNull;
 
@@ -301,15 +302,24 @@ public class Bootstrap
             properties.putAll(getSystemProperties());
         }
 
+        Set<String> secretReferenceCandidates = properties.entrySet().stream()
+                .filter(entry -> entry.getValue() != null && containsSecretReference(entry.getValue()))
+                .map(Map.Entry::getKey)
+                .collect(toImmutableSet());
+
         // replace secrets in property values
         List<Message> errors = new ArrayList<>();
         properties = ImmutableSortedMap.copyOf(secretsResolver.getResolvedConfiguration(properties, (key, error) -> {
             unusedProperties.remove(key);
             errors.add(new Message(error.getMessage()));
         }));
+        // a reference that failed to resolve leaves its property out of the configuration
+        Set<String> secretReferenceProperties = secretReferenceCandidates.stream()
+                .filter(properties::containsKey)
+                .collect(toImmutableSet());
 
         List<Message> warnings = new ArrayList<>();
-        configurationFactory = new ConfigurationFactory(properties, warning -> warnings.add(new Message(warning)));
+        configurationFactory = new ConfigurationFactory(properties, secretReferenceProperties, warning -> warnings.add(new Message(warning)));
 
         Boolean quietConfig = configurationFactory.build(BootstrapConfig.class).isQuiet();
 

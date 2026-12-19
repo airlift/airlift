@@ -98,6 +98,18 @@ final class TestSecretsResolver
     }
 
     @Test
+    public void testContainsSecretReference()
+    {
+        assertThat(SecretsResolver.containsSecretReference("${prefix:key}")).isTrue();
+        assertThat(SecretsResolver.containsSecretReference("abc-${prefix:key}-abc")).isTrue();
+        assertThat(SecretsResolver.containsSecretReference("${unknown_key:key}")).isTrue();
+        assertThat(SecretsResolver.containsSecretReference("normal_key")).isFalse();
+        assertThat(SecretsResolver.containsSecretReference("${prefix:key")).isFalse();
+        assertThat(SecretsResolver.containsSecretReference("{prefix:key}")).isFalse();
+        assertThat(SecretsResolver.containsSecretReference("")).isFalse();
+    }
+
+    @Test
     public void testSecretsResolutionWithUnknownResolver()
     {
         SecretsResolver secretsResolver = new SecretsResolver(
