@@ -308,7 +308,7 @@ components:
       name: X-API-Key
 ```
 
-This adds a `withApiKey(String)` credential that is sent in the declared header.
+This adds a `withApiKey(String)` credential that is sent in the declared header. When `JettyHttpClient` follows a redirect, it compares the redirect target with the request it replaces and sends the API key again only if both have the same scheme, host, and port. Once a redirect changes the origin, the key stays dropped for the rest of the redirect chain, even if a later redirect returns to the original origin. The key is also dropped on every redirect when the HTTP client removes that header itself, as it does for `Authorization` and `Cookie`. Generated clients need an `http-client` version that provides `Request.Builder.setCredentialHeader`; the generated project's default `airliftVersion` already does.
 
 #### Credential Configuration
 
