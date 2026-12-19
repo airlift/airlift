@@ -335,15 +335,19 @@ public class MethodBuilder
                 }
             }
             else {
-                boolean isContextOrSuspended = (context != null) || (suspended != null);
                 boolean isCreateOrUpdate = (apiType == ApiType.CREATE) || (apiType == ApiType.UPDATE);
-                if (!isContextOrSuspended && isCreateOrUpdate) {
+                if (isRequestBodyParameter(parameter) && isCreateOrUpdate) {
                     requestBody.set(buildRequestBody(requestBody, parameter));
                 }
             }
         }
 
         return new Parameters(parameters, optionalParameters);
+    }
+
+    public static boolean isRequestBodyParameter(Parameter parameter)
+    {
+        return !parameter.isAnnotationPresent(Context.class) && !parameter.isAnnotationPresent(Suspended.class) && !parameter.isAnnotationPresent(ApiParameter.class);
     }
 
     private ModelResource buildRequestBody(AtomicReference<ModelResource> requestBody, Parameter parameter)

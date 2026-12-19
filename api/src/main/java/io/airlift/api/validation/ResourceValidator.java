@@ -264,6 +264,11 @@ TODO why this?
         }
 */
 
+        boolean isOptionalOrMultiPart = requestBodyResource.modifiers().contains(OPTIONAL) || requestBodyResource.modifiers().contains(IS_MULTIPART_FORM);
+        if ((requestBodyResource.resourceType() != RESOURCE) || requestBodyResource.jsonValueResource().isPresent() || isOptionalOrMultiPart) {
+            throw new ValidatorException("%s cannot be patched because it is not a JSON object with fields".formatted(requestBodyResource.containerType().getTypeName()));
+        }
+
         if (!canBePatched(requestBodyResource, new HashMap<>())) {
             throw new ValidatorException("%s is or contains resources that cannot be patched".formatted(requestBodyResource.type()));
         }
