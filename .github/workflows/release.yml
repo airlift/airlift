@@ -41,7 +41,6 @@ jobs:
           distribution: 'temurin'
           gpg-private-key: ${{ secrets.JRELEASER_GPG_SECRET_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
-          cache: 'maven'
 
       - name: Configure git
         run: |
