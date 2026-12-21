@@ -3,6 +3,7 @@ package io.airlift.http.server;
 import org.eclipse.jetty.http.HttpException;
 import org.eclipse.jetty.http.HttpField;
 import org.eclipse.jetty.http.HttpFields;
+import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.Request;
@@ -23,8 +24,9 @@ public class RejectForwardedRequestCustomizer
         return request;
     }
 
-    private static boolean isForwardingHeader(HttpField httpField)
+    static boolean isForwardingHeader(HttpField httpField)
     {
-        return httpField.getName().regionMatches(true, 0, X_FORWARDED_PREFIX, 0, X_FORWARDED_PREFIX.length());
+        return httpField.getHeader() == HttpHeader.FORWARDED ||
+                httpField.getName().regionMatches(true, 0, X_FORWARDED_PREFIX, 0, X_FORWARDED_PREFIX.length());
     }
 }
