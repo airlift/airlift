@@ -39,6 +39,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
 import static io.airlift.configuration.ConfigBinder.configBinder;
@@ -535,6 +539,245 @@ public class TestBootstrap
         bootstrap.initialize(); // doesn't throw
     }
 
+    @Test
+    public void testLogConfigurationIncludesDefaultsByDefault()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.logDefaultsByDefault", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .configure();
+        });
+
+        assertThat(logs.infoMessages()).anyMatch(line -> line.startsWith("PROPERTY"));
+        assertThat(logs.infoMessages()).anyMatch(line -> line.startsWith("foo.enabled"));
+        assertThat(logs.infoMessages()).anyMatch(line -> line.startsWith("foo.password "));
+        assertThat(logs.infoMessages()).anyMatch(line -> line.startsWith("foo.password2"));
+        assertThat(logs.warningMessages()).isEmpty();
+    }
+
+    @Test
+    public void testDoNotLogDefaultConfiguration()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.doNotLogDefaultConfiguration", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .doNotLogDefaultConfiguration()
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .setRequiredConfigurationProperty("foo.password", "secret")
+                    .configure();
+        });
+
+        assertThat(logs.infoMessages()).containsExactly(
+                "PROPERTY      DEFAULT     RUNTIME     DESCRIPTION",
+                "foo.enabled   false       true",
+                "foo.password  [REDACTED]  [REDACTED]");
+        assertThat(logs.warningMessages()).isEmpty();
+    }
+
+    @Test
+    public void testDoNotLogDefaultConfigurationOmitsExplicitDefaultValue()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.omitExplicitDefault", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .doNotLogDefaultConfiguration()
+                    .setRequiredConfigurationProperty("foo.enabled", "false")
+                    .configure();
+        });
+
+        assertThat(logs.infoMessages()).containsExactly(
+                "PROPERTY  DEFAULT  RUNTIME  DESCRIPTION");
+        assertThat(logs.warningMessages())
+                .singleElement()
+                .asString()
+                .contains("Configuration property 'foo.enabled' is explicitly set to its default value 'false'");
+    }
+
+    @Test
+    public void testLogDefaultConfigurationPropertyAndPrecedence()
+    {
+        CapturedLogs propertyDisabled = captureBootstrapLogs("TestBootstrap.configPropertyDisabled", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .setRequiredConfigurationProperty("bootstrap.log-default-configuration", "false")
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .configure();
+        });
+
+        assertThat(propertyDisabled.infoMessages()).containsExactly(
+                "PROPERTY     DEFAULT  RUNTIME  DESCRIPTION",
+                "foo.enabled  false    true");
+
+        CapturedLogs propertyOverridesApi = captureBootstrapLogs("TestBootstrap.configPropertyOverridesApi", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .doNotLogDefaultConfiguration()
+                    .setRequiredConfigurationProperty("bootstrap.log-default-configuration", "true")
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .configure();
+        });
+
+        assertThat(propertyOverridesApi.infoMessages()).anyMatch(line -> line.startsWith("foo.enabled"));
+        assertThat(propertyOverridesApi.infoMessages()).anyMatch(line -> line.startsWith("foo.password "));
+        assertThat(propertyOverridesApi.infoMessages()).anyMatch(line -> line.startsWith("foo.password2"));
+    }
+
+    @Test
+    public void testLogDefaultConfigurationSystemProperty()
+    {
+        String previous = System.getProperty("airlift.log-default-configuration");
+        System.setProperty("airlift.log-default-configuration", "false");
+        try {
+            CapturedLogs systemPropertyDisabled = captureBootstrapLogs("TestBootstrap.systemPropertyDisabled", loggerName -> {
+                new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                        .doNotInitializeLogging()
+                        .disableSystemProperties()
+                        .setRequiredConfigurationProperty("foo.enabled", "true")
+                        .configure();
+            });
+
+            assertThat(systemPropertyDisabled.infoMessages()).containsExactly(
+                    "PROPERTY     DEFAULT  RUNTIME  DESCRIPTION",
+                    "foo.enabled  false    true");
+
+            CapturedLogs apiOverridesSystemProperty = captureBootstrapLogs("TestBootstrap.apiOverridesSystemProperty", loggerName -> {
+                new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                        .doNotInitializeLogging()
+                        .disableSystemProperties()
+                        .withLogDefaultConfiguration(true)
+                        .setRequiredConfigurationProperty("foo.enabled", "true")
+                        .configure();
+            });
+
+            assertThat(apiOverridesSystemProperty.infoMessages()).anyMatch(line -> line.startsWith("foo.password "));
+            assertThat(apiOverridesSystemProperty.infoMessages()).anyMatch(line -> line.startsWith("foo.password2"));
+        }
+        finally {
+            if (previous == null) {
+                System.clearProperty("airlift.log-default-configuration");
+            }
+            else {
+                System.setProperty("airlift.log-default-configuration", previous);
+            }
+        }
+    }
+
+    @Test
+    public void testQuietTakesPrecedenceOverLogDefaultConfiguration()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.quietPrecedence", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .quiet()
+                    .doNotLogDefaultConfiguration()
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .configure();
+        });
+
+        assertThat(logs.infoMessages()).isEmpty();
+        assertThat(logs.warningMessages()).isEmpty();
+    }
+
+    @Test
+    public void testWarningWhenOverwritingConfigurationToDefaultValue()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.warnDefaultOverwrite", loggerName -> {
+            new Bootstrap(loggerName, binder -> {
+                configBinder(binder).bindConfig(FooConfig.class);
+                configBinder(binder).bindConfig(SecretDefaultConfig.class);
+                configBinder(binder).bindConfigDefaults(FooConfig.class, config -> config.setFoo(true));
+            })
+                    .doNotInitializeLogging()
+                    .setRequiredConfigurationProperty("foo.enabled", "true")
+                    .setRequiredConfigurationProperty("secret.token", "default-secret")
+                    .configure();
+        });
+
+        assertThat(logs.warningMessages())
+                .singleElement()
+                .asString()
+                .contains("Configuration property 'foo.enabled' is explicitly set to its default value 'true'")
+                .contains("Configuration property 'secret.token' is explicitly set to its default value '[REDACTED]'")
+                .doesNotContain("default-secret");
+    }
+
+    @Test
+    public void testWarningWhenOverwritingConfigurationToDefaultValueInQuietMode()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.warnDefaultOverwriteQuiet", loggerName -> {
+            new Bootstrap(loggerName, binder -> configBinder(binder).bindConfig(FooConfig.class))
+                    .doNotInitializeLogging()
+                    .quiet()
+                    .setRequiredConfigurationProperty("foo.enabled", "false")
+                    .configure();
+        });
+
+        assertThat(logs.infoMessages()).isEmpty();
+        assertThat(logs.warningMessages())
+                .singleElement()
+                .asString()
+                .contains("Configuration property 'foo.enabled' is explicitly set to its default value 'false'");
+    }
+
+    @Test
+    public void testNoWarningWhenSharedPropertyDiffersFromOneConfigDefault()
+    {
+        CapturedLogs logs = captureBootstrapLogs("TestBootstrap.sharedPropertyDifferentDefaults", loggerName -> {
+            new Bootstrap(loggerName, binder -> {
+                configBinder(binder).bindConfig(FooConfig.class);
+                configBinder(binder).bindConfig(FooEnabledDefaultTrueConfig.class);
+            })
+                    .doNotInitializeLogging()
+                    .setRequiredConfigurationProperty("foo.enabled", "false")
+                    .configure();
+        });
+
+        assertThat(logs.warningMessages()).isEmpty();
+    }
+
+    private record CapturedLogs(List<String> infoMessages, List<String> warningMessages) {}
+
+    private static CapturedLogs captureBootstrapLogs(String loggerName, Consumer<String> action)
+    {
+        java.util.logging.Logger julLogger = java.util.logging.Logger.getLogger(loggerName);
+        Level previousLevel = julLogger.getLevel();
+        boolean previousUseParentHandlers = julLogger.getUseParentHandlers();
+        List<String> infoMessages = new ArrayList<>();
+        List<String> warningMessages = new ArrayList<>();
+        Handler handler = new Handler()
+        {
+            @Override
+            public void publish(LogRecord record)
+            {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warningMessages.add(record.getMessage());
+                }
+                else {
+                    infoMessages.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        julLogger.setUseParentHandlers(false);
+        julLogger.setLevel(Level.INFO);
+        julLogger.addHandler(handler);
+        try {
+            action.accept(loggerName);
+        }
+        finally {
+            julLogger.removeHandler(handler);
+            julLogger.setLevel(previousLevel);
+            julLogger.setUseParentHandlers(previousUseParentHandlers);
+        }
+        return new CapturedLogs(infoMessages, warningMessages);
+    }
+
     public static class Instance {}
 
     public static class StartedInstance
@@ -685,6 +928,41 @@ public class TestBootstrap
         public BarConfig setPassword(String password)
         {
             this.password = password;
+            return this;
+        }
+    }
+
+    public static class SecretDefaultConfig
+    {
+        private String token = "default-secret";
+
+        public String getToken()
+        {
+            return token;
+        }
+
+        @ConfigSecuritySensitive
+        @Config("secret.token")
+        public SecretDefaultConfig setToken(String token)
+        {
+            this.token = token;
+            return this;
+        }
+    }
+
+    public static class FooEnabledDefaultTrueConfig
+    {
+        private boolean foo = true;
+
+        public boolean isFoo()
+        {
+            return foo;
+        }
+
+        @Config("foo.enabled")
+        public FooEnabledDefaultTrueConfig setFoo(boolean foo)
+        {
+            this.foo = foo;
             return this;
         }
     }
