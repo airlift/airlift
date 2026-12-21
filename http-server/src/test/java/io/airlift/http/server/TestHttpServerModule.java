@@ -59,6 +59,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.lang.management.ManagementFactory;
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -431,6 +432,13 @@ public class TestHttpServerModule
                 // test legacy URI code for encoded slashes
                 response = client.execute(prepareGet().setUri(httpUri.resolve("/slashtest/one/two%2fthree/four/%2f/five")).build(), createStatusResponseHandler());
                 assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+
+                // encoded slashes must not escape the resource base, so these reach the servlet, which returns an empty body
+                for (String path : List.of("/..%2fadmin/admin.txt", "/path/..%2fadmin%2fadmin.txt", "/x%2f..%2f..%2fadmin%2fadmin.txt")) {
+                    StringResponse escaped = client.execute(prepareGet().setUri(httpUri.resolve(path)).build(), createStringResponseHandler());
+                    assertThat(escaped.getStatusCode()).as(path).isEqualTo(HttpServletResponse.SC_OK);
+                    assertThat(escaped.getBody()).as(path).isEmpty();
+                }
             }
 
             // test http resources
