@@ -8,6 +8,9 @@ on:
         required: true
         default: 'master'
 
+permissions:
+  contents: read
+
 jobs:
   snapshot-release:
     runs-on: ubuntu-latest
