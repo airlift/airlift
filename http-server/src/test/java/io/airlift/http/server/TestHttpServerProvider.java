@@ -94,6 +94,7 @@ import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
 import static com.google.common.io.Resources.getResource;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
+import static io.airlift.http.client.HeaderNames.FORWARDED;
 import static io.airlift.http.client.HeaderNames.X_FORWARDED_FOR;
 import static io.airlift.http.client.HeaderNames.X_FORWARDED_HOST;
 import static io.airlift.http.client.HeaderNames.X_FORWARDED_PROTO;
@@ -453,6 +454,9 @@ public class TestHttpServerProvider
                     .setUri(uriBuilder.build());
             StringResponse response = client.execute(builder.build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(406);
+
+            response = client.execute(prepareGet().setHeader(FORWARDED, "for=10.0.0.1;proto=https").setUri(uriBuilder.build()).build(), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(406);
         }
     }
 
@@ -469,12 +473,14 @@ public class TestHttpServerProvider
         try (HttpClient client = new JettyHttpClient()) {
             Builder builder = prepareGet()
                     .setHeader(X_FORWARDED_PROTO, "https")
+                    .setHeader(FORWARDED, "for=10.0.0.1;proto=https")
                     .setUri(uriBuilder.build());
             StringResponse response = client.execute(builder.build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(200);
         }
 
         assertThat(servlet.getIsSecure()).isEqualTo(false);
+        assertThat(servlet.getForwardedHeader()).isNull();
     }
 
     private void assertForward(ForwardedServlet servlet, Optional<String> proto, Optional<String> host, Optional<String> remoteHost)

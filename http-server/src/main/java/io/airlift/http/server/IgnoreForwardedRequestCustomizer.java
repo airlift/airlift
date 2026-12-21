@@ -12,13 +12,11 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 public class IgnoreForwardedRequestCustomizer
         implements HttpConfiguration.Customizer
 {
-    private static final String X_FORWARDED_PREFIX = "x-forwarded-";
-
     @Override
     public Request customize(Request request, HttpFields.Mutable responseHeaders)
     {
         Set<HttpField> headersToRemove = request.getHeaders().stream()
-                .filter(IgnoreForwardedRequestCustomizer::isForwardingHeader)
+                .filter(RejectForwardedRequestCustomizer::isForwardingHeader)
                 .collect(toImmutableSet());
 
         HttpFields original = request.getHeaders();
@@ -39,10 +37,5 @@ public class IgnoreForwardedRequestCustomizer
                 return headers;
             }
         };
-    }
-
-    private static boolean isForwardingHeader(HttpField httpField)
-    {
-        return httpField.getName().regionMatches(true, 0, X_FORWARDED_PREFIX, 0, X_FORWARDED_PREFIX.length());
     }
 }

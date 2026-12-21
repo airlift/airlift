@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import static com.google.common.net.HttpHeaders.FORWARDED;
 import static jakarta.servlet.http.HttpServletResponse.SC_OK;
 
 class ForwardedServlet
@@ -26,6 +27,7 @@ class ForwardedServlet
     private volatile Boolean isSecure;
     private volatile String requestUrl;
     private volatile String remoteAddress;
+    private volatile String forwardedHeader;
 
     public void reset()
     {
@@ -33,6 +35,7 @@ class ForwardedServlet
         isSecure = null;
         requestUrl = null;
         remoteAddress = null;
+        forwardedHeader = null;
     }
 
     public String getScheme()
@@ -55,6 +58,11 @@ class ForwardedServlet
         return remoteAddress;
     }
 
+    public String getForwardedHeader()
+    {
+        return forwardedHeader;
+    }
+
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
     {
@@ -62,6 +70,7 @@ class ForwardedServlet
         isSecure = request.isSecure();
         requestUrl = request.getRequestURL().toString();
         remoteAddress = request.getRemoteAddr();
+        forwardedHeader = request.getHeader(FORWARDED);
         response.setStatus(SC_OK);
     }
 }
