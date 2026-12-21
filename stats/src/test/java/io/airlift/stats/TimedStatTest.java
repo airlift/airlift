@@ -21,12 +21,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 import static java.lang.Math.min;
 import static java.util.Comparator.naturalOrder;
-import static java.util.concurrent.TimeUnit.SECONDS;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
@@ -45,7 +44,7 @@ public class TimedStatTest
         }
         Collections.shuffle(values);
         for (Double value : values) {
-            stat.addValue(value, TimeUnit.MILLISECONDS);
+            stat.addValue(value, MILLISECONDS);
         }
         values.sort(naturalOrder());
 
@@ -83,7 +82,14 @@ public class TimedStatTest
     {
         TimedStat stat = new TimedStat();
         stat.time((Callable<Void>) () -> {
-            LockSupport.parkNanos(SECONDS.toNanos(10));
+            long deadline = System.nanoTime() + MILLISECONDS.toNanos(10);
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    break;
+                }
+                NANOSECONDS.sleep(remaining);
+            }
             return null;
         });
 
