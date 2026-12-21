@@ -2,6 +2,7 @@ package io.airlift.mcp;
 
 import com.google.common.collect.ImmutableMap;
 import io.airlift.configuration.testing.ConfigAssertions;
+import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,7 @@ import java.util.Map;
 
 import static io.airlift.configuration.testing.ConfigAssertions.assertFullMapping;
 import static io.airlift.configuration.testing.ConfigAssertions.assertRecordedDefaults;
+import static io.airlift.units.DataSize.Unit.MEGABYTE;
 import static java.util.concurrent.TimeUnit.DAYS;
 import static java.util.concurrent.TimeUnit.HOURS;
 import static java.util.concurrent.TimeUnit.MINUTES;
@@ -27,7 +29,8 @@ public class TestMcpConfig
                 .setCancellationCheckInterval(new Duration(1, SECONDS))
                 .setMaxResumableMessages(100)
                 .setMaxSessionCache(10000)
-                .setResourceSubscriptionCachePeriod(new Duration(1, MINUTES)));
+                .setResourceSubscriptionCachePeriod(new Duration(1, MINUTES))
+                .setMaxRequestSize(DataSize.of(16, MEGABYTE)));
     }
 
     @Test
@@ -42,6 +45,7 @@ public class TestMcpConfig
                 .put("mcp.resumable-messages.max", "962")
                 .put("mcp.session.cache.max-size", "10064")
                 .put("mcp.resource-subscription.cache-period", "123m")
+                .put("mcp.max-request-size", "3MB")
                 .build();
 
         McpConfig expected = new McpConfig()
@@ -52,7 +56,8 @@ public class TestMcpConfig
                 .setCancellationCheckInterval(new Duration(1, HOURS))
                 .setMaxResumableMessages(962)
                 .setMaxSessionCache(10064)
-                .setResourceSubscriptionCachePeriod(new Duration(123, MINUTES));
+                .setResourceSubscriptionCachePeriod(new Duration(123, MINUTES))
+                .setMaxRequestSize(DataSize.of(3, MEGABYTE));
 
         assertFullMapping(properties, expected);
     }

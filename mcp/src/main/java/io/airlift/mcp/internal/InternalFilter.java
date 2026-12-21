@@ -6,6 +6,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.inject.Inject;
 import io.airlift.log.Logger;
 import io.airlift.mcp.ErrorHandler;
+import io.airlift.mcp.McpConfig;
 import io.airlift.mcp.McpIdentity;
 import io.airlift.mcp.McpIdentity.Authenticated;
 import io.airlift.mcp.McpIdentityMapper;
@@ -21,8 +22,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Locale;
 import java.util.Set;
 
@@ -33,6 +34,7 @@ import static io.airlift.mcp.model.Constants.ACCEPTS_STREAMING_ATTRIBUTE;
 import static io.airlift.mcp.model.Constants.MCP_IDENTITY_ATTRIBUTE;
 import static io.airlift.mcp.model.Constants.RPC_MESSAGE_ATTRIBUTE;
 import static io.airlift.mcp.model.JsonRpcErrorCode.INVALID_PARAMS;
+import static io.airlift.mcp.model.JsonRpcErrorCode.INVALID_REQUEST;
 import static io.airlift.mcp.model.JsonRpcErrorCode.PARSE_ERROR;
 import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
 import static jakarta.servlet.http.HttpServletResponse.SC_FORBIDDEN;
@@ -44,16 +46,17 @@ import static jakarta.ws.rs.HttpMethod.POST;
 import static jakarta.ws.rs.core.HttpHeaders.ACCEPT;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
+import static java.lang.Math.toIntExact;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Locale.ROOT;
 import static java.util.Objects.requireNonNull;
-import static java.util.stream.Collectors.joining;
 
 public class InternalFilter
         extends HttpFilter
 {
     private static final Logger log = Logger.get(InternalFilter.class);
 
+    private static final String BODY_READ_ATTRIBUTE = InternalFilter.class.getName() + ".bodyRead";
     private static final Set<String> ALLOWED_HTTP_METHODS = ImmutableSet.of("GET", "POST", "DELETE");
 
     private final McpMetadataMapper metadata;
@@ -61,6 +64,7 @@ public class InternalFilter
     private final JsonMapper jsonMapper;
     private final ErrorHandler errorHandler;
     private final Operations operations;
+    private final int maxRequestSize;
 
     @Inject
     public InternalFilter(
@@ -68,13 +72,15 @@ public class InternalFilter
             McpIdentityMapper identityMapper,
             JsonMapper jsonMapper,
             ErrorHandler errorHandler,
-            Operations operations)
+            Operations operations,
+            McpConfig mcpConfig)
     {
         this.metadata = requireNonNull(metadata, "metadata is null");
         this.identityMapper = requireNonNull(identityMapper, "identityMapper is null");
         this.jsonMapper = requireNonNull(jsonMapper, "jsonMapper is null");
         this.errorHandler = requireNonNull(errorHandler, "errorHandler is null");
         this.operations = requireNonNull(operations, "operations is null");
+        maxRequestSize = toIntExact(mcpConfig.getMaxRequestSize().toBytes());
     }
 
     @VisibleForTesting
@@ -126,7 +132,8 @@ public class InternalFilter
             }
         }
         catch (Throwable throwable) {
-            if (request.getAttribute(RPC_MESSAGE_ATTRIBUTE) == null) {
+            // the body can only be read once, a second read would continue where the first one stopped
+            if (request.getAttribute(BODY_READ_ATTRIBUTE) == null) {
                 try {
                     Object message = readBody(request);
                     if (message instanceof JsonRpcRequest<?> rpcRequest) {
@@ -195,9 +202,19 @@ public class InternalFilter
     private Object readBody(HttpServletRequest request)
             throws Exception
     {
-        try (BufferedReader reader = request.getReader()) {
-            String body = reader.lines().collect(joining("\n"));
-            return deserializeJsonRpcMessage(body);
+        request.setAttribute(BODY_READ_ATTRIBUTE, true);
+        checkRequestSize(request.getContentLengthLong());
+        try (InputStream inputStream = request.getInputStream()) {
+            byte[] body = inputStream.readNBytes(maxRequestSize + 1);
+            checkRequestSize(body.length);
+            return deserializeJsonRpcMessage(new String(body, UTF_8));
+        }
+    }
+
+    private void checkRequestSize(long size)
+    {
+        if (size > maxRequestSize) {
+            throw exception(INVALID_REQUEST, "Request body exceeds the maximum size of %s bytes".formatted(maxRequestSize));
         }
     }
 
