@@ -15,6 +15,8 @@
  */
 package io.airlift.http.server;
 
+import com.google.common.base.CharMatcher;
+import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.net.HttpHeaders;
 import jakarta.annotation.Nullable;
@@ -42,6 +44,7 @@ import static java.util.Objects.requireNonNull;
 public class ClassPathResourceFilter
         extends HttpFilter
 {
+    private static final Splitter PATH_SPLITTER = Splitter.on(CharMatcher.anyOf("/\\"));
     private static final MimeTypes.Mutable MIME_TYPES;
 
     static {
@@ -159,6 +162,11 @@ public class ClassPathResourceFilter
     private URL getResource(String resourcePath)
     {
         checkArgument(resourcePath.startsWith("/"), "resourcePath does not start with a slash: %s", resourcePath);
+
+        // The path is already decoded, so with LEGACY_URI_COMPLIANCE an encoded slash or backslash can smuggle in a parent segment
+        if (resourcePath.contains("..") && PATH_SPLITTER.splitToStream(resourcePath).anyMatch(".."::equals)) {
+            return null;
+        }
 
         if (!"/".equals(resourcePath)) {
             return getClass().getClassLoader().getResource(classPathResourceBase + resourcePath);
