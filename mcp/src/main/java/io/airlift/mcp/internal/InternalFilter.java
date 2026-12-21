@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static com.google.common.net.HttpHeaders.ORIGIN;
 import static com.google.common.net.HttpHeaders.WWW_AUTHENTICATE;
 import static io.airlift.mcp.McpException.exception;
 import static io.airlift.mcp.model.Constants.ACCEPTS_STREAMING_ATTRIBUTE;
@@ -65,6 +66,7 @@ public class InternalFilter
     private final ErrorHandler errorHandler;
     private final Operations operations;
     private final int maxRequestSize;
+    private final Set<String> allowedOrigins;
 
     @Inject
     public InternalFilter(
@@ -81,6 +83,7 @@ public class InternalFilter
         this.errorHandler = requireNonNull(errorHandler, "errorHandler is null");
         this.operations = requireNonNull(operations, "operations is null");
         maxRequestSize = toIntExact(mcpConfig.getMaxRequestSize().toBytes());
+        allowedOrigins = mcpConfig.getAllowedOrigins();
     }
 
     @VisibleForTesting
@@ -109,6 +112,15 @@ public class InternalFilter
         if (!isMcpRequest(request)) {
             chain.doFilter(request, response);
             return;
+        }
+
+        // prevents DNS rebinding when allowed origins are configured, see https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#security-warning
+        if (!allowedOrigins.isEmpty()) {
+            String origin = request.getHeader(ORIGIN);
+            if ((origin != null) && !allowedOrigins.contains(origin)) {
+                response.sendError(SC_FORBIDDEN, "Origin is not allowed");
+                return;
+            }
         }
 
         McpIdentity identity = identityMapper.map(request);
