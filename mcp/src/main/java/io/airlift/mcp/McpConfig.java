@@ -1,10 +1,16 @@
 package io.airlift.mcp;
 
 import io.airlift.configuration.Config;
+import io.airlift.configuration.ConfigDescription;
+import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
+import io.airlift.units.MaxDataSize;
+import io.airlift.units.MinDataSize;
 import io.airlift.units.MinDuration;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 
+import static io.airlift.units.DataSize.Unit.MEGABYTE;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -18,6 +24,7 @@ public class McpConfig
     private Duration resourceSubscriptionCachePeriod = new Duration(1, MINUTES);
     private int maxResumableMessages = 100;
     private int maxSessionCache = 10000;
+    private DataSize maxRequestSize = DataSize.of(16, MEGABYTE);
 
     @Min(1)
     public int getDefaultPageSize()
@@ -119,6 +126,22 @@ public class McpConfig
     public McpConfig setResourceSubscriptionCachePeriod(Duration resourceSubscriptionCachePeriod)
     {
         this.resourceSubscriptionCachePeriod = resourceSubscriptionCachePeriod;
+        return this;
+    }
+
+    @NotNull
+    @MinDataSize("1B")
+    @MaxDataSize("1GB")
+    public DataSize getMaxRequestSize()
+    {
+        return maxRequestSize;
+    }
+
+    @Config("mcp.max-request-size")
+    @ConfigDescription("Maximum size of an MCP request body, which is held in memory")
+    public McpConfig setMaxRequestSize(DataSize maxRequestSize)
+    {
+        this.maxRequestSize = maxRequestSize;
         return this;
     }
 }

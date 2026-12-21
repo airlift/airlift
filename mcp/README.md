@@ -250,6 +250,12 @@ To enable session support use the `withSessions()` method of the `McpModule`. Fo
 resilient implementation of [StorageController](src/main/java/io/airlift/mcp/storage/StorageController.java) should be used. For testing, an in-memory implementation is provided:
 [MemoryStorageController](src/main/java/io/airlift/mcp/storage/MemoryStorageController.java).
 
+## Request validation
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `mcp.max-request-size` | `16MB` | Maximum size of a request body. Bodies are held in memory. Larger `POST` bodies get a 400. |
+
 ## Apps
 
 see: [McpApp](src/main/java/io/airlift/mcp/McpApp.java)
