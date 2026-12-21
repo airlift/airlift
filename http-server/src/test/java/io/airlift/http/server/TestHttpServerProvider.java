@@ -249,6 +249,47 @@ public class TestHttpServerProvider
 
     @Test
     @Timeout(30)
+    public void testHttp2MaxEventsPerSecond()
+            throws Exception
+    {
+        config.setHttp2MaxEventsPerSecond(10);
+        int resets = 50;
+        CountDownLatch started = new CountDownLatch(resets + 1);
+        CountDownLatch release = new CountDownLatch(1);
+        createAndStartServer(new HttpServlet()
+        {
+            @Override
+            protected void doGet(HttpServletRequest request, HttpServletResponse response)
+            {
+                started.countDown();
+                awaitUninterruptibly(release);
+            }
+        });
+
+        try (JettyHttpClient httpClient = new JettyHttpClient(new HttpClientConfig().setHttp2Enabled(true).setMaxConnectionsPerServer(1))) {
+            Request request = prepareGet().setUri(httpServerInfo.getHttpUri()).build();
+            HttpResponseFuture<StatusResponse> pending = httpClient.executeAsync(request, createStatusResponseHandler());
+            List<HttpResponseFuture<StatusResponse>> futures = IntStream.range(0, resets)
+                    .mapToObj(_ -> httpClient.executeAsync(request, createStatusResponseHandler()))
+                    .collect(toImmutableList());
+            assertThat(started.await(10, SECONDS)).isTrue();
+
+            // the flood of resets closes the connection, failing the request that shares it
+            for (HttpResponseFuture<StatusResponse> future : futures) {
+                future.cancel(true);
+            }
+            assertThatThrownBy(() -> pending.get(10, SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(UncheckedIOException.class)
+                    .hasMessageContaining("Failed communicating with server");
+        }
+        finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(30)
     public void testVirtualThreadHandlersAboveMaxThreads()
             throws Exception
     {

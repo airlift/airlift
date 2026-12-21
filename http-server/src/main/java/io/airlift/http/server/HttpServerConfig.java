@@ -84,6 +84,7 @@ public class HttpServerConfig
     private DataSize maxResponseHeaderSize;
     private DataSize outputBufferSize;
     private int http2MaxConcurrentStreams = 16384;
+    private Integer http2MaxEventsPerSecond;
     private DataSize http2InitialSessionReceiveWindowSize = DataSize.of(16, MEGABYTE);
     private DataSize http2InitialStreamReceiveWindowSize = DataSize.of(16, MEGABYTE);
     private DataSize http2InputBufferSize = DataSize.of(8, KILOBYTE);
@@ -348,6 +349,20 @@ public class HttpServerConfig
     public HttpServerConfig setHttp2MaxConcurrentStreams(int http2MaxConcurrentStreams)
     {
         this.http2MaxConcurrentStreams = http2MaxConcurrentStreams;
+        return this;
+    }
+
+    @Min(10) // the connection handshake alone takes two events
+    public Integer getHttp2MaxEventsPerSecond()
+    {
+        return http2MaxEventsPerSecond;
+    }
+
+    @Config("http-server.http2.max-events-per-second")
+    @ConfigDescription("Close an HTTP/2 connection with more control events per second than this; counts control frames sent by the client, including SETTINGS and its ACK, resets sent by the server, and frames for closed streams; unlimited when not set")
+    public HttpServerConfig setHttp2MaxEventsPerSecond(Integer http2MaxEventsPerSecond)
+    {
+        this.http2MaxEventsPerSecond = http2MaxEventsPerSecond;
         return this;
     }
 

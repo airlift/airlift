@@ -47,6 +47,7 @@ import org.eclipse.jetty.io.ArrayByteBufferPool;
 import org.eclipse.jetty.io.ByteBufferPool;
 import org.eclipse.jetty.io.ConnectionStatistics;
 import org.eclipse.jetty.io.RateControl;
+import org.eclipse.jetty.io.WindowRateControl;
 import org.eclipse.jetty.jmx.MBeanContainer;
 import org.eclipse.jetty.server.ConnectionFactory;
 import org.eclipse.jetty.server.ForwardedRequestCustomizer;
@@ -441,7 +442,7 @@ public class HttpServer
         http2c.setMaxConcurrentStreams(config.getHttp2MaxConcurrentStreams());
         http2c.setInputBufferSize(toIntExact(config.getHttp2InputBufferSize().toBytes()));
         http2c.setStreamIdleTimeout(config.getHttp2StreamIdleTimeout().toMillis());
-        http2c.setRateControlFactory(new RateControl.Factory() {}); // disable rate control
+        http2c.setRateControlFactory(createRateControlFactory(config));
 
         return new ConnectionFactory[] {http1, http2c};
     }
@@ -460,9 +461,18 @@ public class HttpServer
         http2.setMaxConcurrentStreams(config.getHttp2MaxConcurrentStreams());
         http2.setInputBufferSize(toIntExact(config.getHttp2InputBufferSize().toBytes()));
         http2.setStreamIdleTimeout(config.getHttp2StreamIdleTimeout().toMillis());
-        http2.setRateControlFactory(new RateControl.Factory() {}); // disable rate control
+        http2.setRateControlFactory(createRateControlFactory(config));
 
         return new ConnectionFactory[] {tls, alpn, http2, http1};
+    }
+
+    private static RateControl.Factory createRateControlFactory(HttpServerConfig config)
+    {
+        Integer maxEventsPerSecond = config.getHttp2MaxEventsPerSecond();
+        if (maxEventsPerSecond == null) {
+            return new RateControl.Factory() {}; // no rate control
+        }
+        return new WindowRateControl.Factory(maxEventsPerSecond);
     }
 
     private static void setSecureRequestCustomizer(HttpConfiguration configuration)
