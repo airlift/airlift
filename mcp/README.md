@@ -255,6 +255,7 @@ resilient implementation of [StorageController](src/main/java/io/airlift/mcp/sto
 | Property | Default | Description |
 |----------|---------|-------------|
 | `mcp.max-request-size` | `16MB` | Maximum size of a request body. Bodies are held in memory. Larger `POST` bodies get a 400. |
+| `mcp.allowed-origins` | not set | Comma-separated `Origin` header values to accept, such as `https://example.com`. Origins are not validated until this is set. After that, requests with any other `Origin` get a 403; requests without the header are not affected. Set this, especially for servers that listen on localhost or don't authenticate, to [prevent DNS rebinding](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#security-warning). |
 
 ## Apps
 

@@ -10,13 +10,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
 import java.io.ByteArrayInputStream;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.google.common.net.MediaType.JSON_UTF_8;
 import static com.google.inject.Scopes.SINGLETON;
 import static io.airlift.http.client.HeaderNames.ACCEPT;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
-import static io.airlift.http.client.Request.Builder.preparePost;
+import static io.airlift.http.client.HeaderNames.ORIGIN;
 import static io.airlift.http.client.StaticBodyGenerator.createStaticBodyGenerator;
 import static io.airlift.http.client.StreamingBodyGenerator.streamingBodyGenerator;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
@@ -33,12 +34,7 @@ public class TestMcpRequestValidation
     private static final String PING = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
     private static final int MAX_REQUEST_SIZE = 1000;
 
-    private final TestingServer server = new TestingServer(
-            ImmutableMap.of("mcp.max-request-size", MAX_REQUEST_SIZE + "B"),
-            Optional.empty(),
-            builder -> builder
-                    .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
-                    .build());
+    private final TestingServer server = createServer(ImmutableMap.of("mcp.max-request-size", MAX_REQUEST_SIZE + "B", "mcp.allowed-origins", "https://good.example.com"));
 
     @AfterAll
     public void close()
@@ -71,6 +67,37 @@ public class TestMcpRequestValidation
                 .doesNotContainPattern("\"id\"\\s*:\\s*7");
     }
 
+    @Test
+    public void testAllowedOrigins()
+    {
+        assertThat(postWithOrigin(server, "https://good.example.com").getStatusCode()).isEqualTo(200);
+        assertThat(postWithOrigin(server, "https://evil.example.com").getStatusCode()).isEqualTo(403);
+        assertThat(postWithOrigin(server, "null").getStatusCode()).isEqualTo(403);
+    }
+
+    @Test
+    public void testAnyOriginAllowedByDefault()
+    {
+        try (TestingServer defaultServer = createServer(ImmutableMap.of())) {
+            assertThat(postWithOrigin(defaultServer, "https://evil.example.com").getStatusCode()).isEqualTo(200);
+        }
+    }
+
+    private static TestingServer createServer(Map<String, String> properties)
+    {
+        return new TestingServer(properties, Optional.empty(), builder -> builder
+                .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
+                .build());
+    }
+
+    private static StringResponse postWithOrigin(TestingServer server, String origin)
+    {
+        Request request = preparePost(server, createStaticBodyGenerator(PING, UTF_8), EXPECTED_IDENTITY)
+                .addHeader(ORIGIN, origin)
+                .build();
+        return server.httpClient().execute(request, createStringResponseHandler());
+    }
+
     private StringResponse post(String body, String identity)
     {
         return post(createStaticBodyGenerator(body, UTF_8), identity);
@@ -78,13 +105,16 @@ public class TestMcpRequestValidation
 
     private StringResponse post(BodyGenerator body, String identity)
     {
-        Request request = preparePost()
+        return server.httpClient().execute(preparePost(server, body, identity).build(), createStringResponseHandler());
+    }
+
+    private static Request.Builder preparePost(TestingServer server, BodyGenerator body, String identity)
+    {
+        return Request.Builder.preparePost()
                 .setUri(server.injector().getInstance(HttpServerInfo.class).getHttpUri().resolve("/mcp"))
                 .addHeader(CONTENT_TYPE, "application/json")
                 .addHeader(ACCEPT, "application/json, text/event-stream")
                 .addHeader(IDENTITY_HEADER, identity)
-                .setBodyGenerator(body)
-                .build();
-        return server.httpClient().execute(request, createStringResponseHandler());
+                .setBodyGenerator(body);
     }
 }
