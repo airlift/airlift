@@ -592,28 +592,49 @@ public class TestHttpServerProvider
     public void testShowStackTraceEnabled()
             throws Exception
     {
+        config.setShowStackTrace(true);
         createServer(new ErrorServlet());
         server.start();
 
         try (HttpClient client = new JettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(500);
-            assertThat(response.getBody()).contains("ErrorServlet.java");
+            assertThat(response.getBody()).contains("test error", "ErrorServlet.java");
         }
     }
 
     @Test
-    public void testShowStackTraceDisabled()
+    public void testExceptionDetailsHiddenByDefault()
             throws Exception
     {
-        config.setShowStackTrace(false);
         createServer(new ErrorServlet());
         server.start();
 
         try (HttpClient client = new JettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(500);
-            assertThat(response.getBody()).doesNotContain("ErrorServlet.java");
+            assertThat(response.getBody()).contains("Server Error").doesNotContain("RuntimeException", "test error", "ErrorServlet.java");
+        }
+    }
+
+    @Test
+    public void testSendErrorMessageShownByDefault()
+            throws Exception
+    {
+        createAndStartServer(new HttpServlet()
+        {
+            @Override
+            protected void doGet(HttpServletRequest request, HttpServletResponse response)
+                    throws IOException
+            {
+                response.sendError(HttpServletResponse.SC_BAD_REQUEST, "message for the client");
+            }
+        });
+
+        try (HttpClient client = new JettyHttpClient()) {
+            StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_BAD_REQUEST);
+            assertThat(response.getBody()).contains("message for the client");
         }
     }
 
@@ -623,7 +644,6 @@ public class TestHttpServerProvider
     {
         config.setLogQueueSize(1);
         config.setLogImmediateFlush(true);
-        config.setShowStackTrace(false); // changes the body size to 391
 
         createServer(new ErrorServlet());
         server.start();
@@ -634,10 +654,11 @@ public class TestHttpServerProvider
         }
 
         assertThat(logFile).exists();
+        // 339 is the size of the error body without the exception message and stack trace
         assertThat(logFile)
                 .content()
                 .hasLineCount(1)
-                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t391\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
+                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t339\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
     }
 
     @Test

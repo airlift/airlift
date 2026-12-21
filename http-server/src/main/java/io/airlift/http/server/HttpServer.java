@@ -37,6 +37,8 @@ import org.eclipse.jetty.compression.zstandard.ZstandardCompression;
 import org.eclipse.jetty.ee11.servlet.FilterHolder;
 import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee11.servlet.ServletHolder;
+import org.eclipse.jetty.http.HttpException;
+import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.UriCompliance;
 import org.eclipse.jetty.http2.server.AuthorityCustomizer;
 import org.eclipse.jetty.http2.server.HTTP2CServerConnectionFactory;
@@ -51,6 +53,8 @@ import org.eclipse.jetty.server.ForwardedRequestCustomizer;
 import org.eclipse.jetty.server.HostHeaderCustomizer;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.HttpConnectionFactory;
+import org.eclipse.jetty.server.Request;
+import org.eclipse.jetty.server.Response;
 import org.eclipse.jetty.server.SecureRequestCustomizer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
@@ -58,6 +62,7 @@ import org.eclipse.jetty.server.SslConnectionFactory;
 import org.eclipse.jetty.server.handler.ErrorHandler;
 import org.eclipse.jetty.server.handler.GracefulHandler;
 import org.eclipse.jetty.server.handler.StatisticsHandler;
+import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.util.thread.MonitoredQueuedThreadPool;
 import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
@@ -85,6 +90,7 @@ import java.util.concurrent.ScheduledExecutorService;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.base.Throwables.getCausalChain;
 import static com.google.common.base.Throwables.throwIfInstanceOf;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
@@ -378,11 +384,29 @@ public class HttpServer
                     config.isLogImmediateFlush()));
         }
         server.setHandler(new GracefulHandler(statsHandler));
-        ErrorHandler errorHandler = new ErrorHandler();
-        errorHandler.setShowMessageInTitle(showStackTrace);
-        errorHandler.setShowStacks(showStackTrace);
+        ErrorHandler errorHandler = createErrorHandler(showStackTrace);
         errorHandler.setDefaultResponseMimeType(TEXT_PLAIN.asString());
         server.setErrorHandler(errorHandler);
+    }
+
+    private static ErrorHandler createErrorHandler(boolean showStackTrace)
+    {
+        ErrorHandler errorHandler = new ErrorHandler()
+        {
+            @Override
+            protected void generateResponse(Request request, Response response, int code, String message, Throwable cause, Callback callback)
+                    throws IOException
+            {
+                // Jetty uses Throwable.toString() as the message, except for HttpException, which has a reason meant for the client
+                if (!showStackTrace && cause != null && getCausalChain(cause).stream().noneMatch(HttpException.class::isInstance)) {
+                    message = HttpStatus.getMessage(code);
+                }
+                super.generateResponse(request, response, code, message, cause, callback);
+            }
+        };
+        errorHandler.setShowMessageInTitle(showStackTrace);
+        errorHandler.setShowStacks(showStackTrace);
+        return errorHandler;
     }
 
     private ByteBufferPool createByteBufferPool(int maxBufferSize, HttpServerConfig config)
@@ -459,10 +483,7 @@ public class HttpServer
             boolean requestCancellationEnabled)
     {
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.NO_SESSIONS);
-        ErrorHandler handler = new ErrorHandler();
-        handler.setShowStacks(showStackTrace);
-        handler.setShowMessageInTitle(showStackTrace);
-        context.setErrorHandler(handler);
+        context.setErrorHandler(createErrorHandler(showStackTrace));
 
         if (enableLegacyUriCompliance) {
             // allow encoded slashes to occur in URI paths

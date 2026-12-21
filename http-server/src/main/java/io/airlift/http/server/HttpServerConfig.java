@@ -89,7 +89,7 @@ public class HttpServerConfig
     private DataSize http2InputBufferSize = DataSize.of(8, KILOBYTE);
     private Duration http2StreamIdleTimeout = new Duration(15, SECONDS);
 
-    private boolean showStackTrace = true;
+    private boolean showStackTrace;
 
     private boolean compressionEnabled = true;
     private boolean gzipCompressionEnabled = true;
@@ -357,7 +357,7 @@ public class HttpServerConfig
     }
 
     @Config("http-server.show-stack-trace")
-    @ConfigDescription("Show the stack trace when generating an error response")
+    @ConfigDescription("Show the exception message and stack trace when generating an error response")
     public HttpServerConfig setShowStackTrace(boolean showStackTrace)
     {
         this.showStackTrace = showStackTrace;
