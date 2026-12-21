@@ -13,3 +13,11 @@ updates:
       default-days: 3
       exclude:
         - io.airlift:*
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependency"
+    cooldown:
+      default-days: 3
