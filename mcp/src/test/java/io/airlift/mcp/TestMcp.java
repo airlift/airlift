@@ -543,7 +543,7 @@ public abstract class TestMcp
         sessionController.orElseThrow().deleteSession(clientSessionId);
 
         assertThatThrownBy(client.mcpClient()::listTools)
-                .hasMessageContaining("HTTP 404 Not Found");
+                .hasMessage("MCP session with server terminated");
     }
 
     @Test
@@ -566,7 +566,7 @@ public abstract class TestMcp
         httpClient.execute(request, createStatusResponseHandler());
 
         assertThatThrownBy(client.mcpClient()::listTools)
-                .hasMessageContaining("HTTP 404 Not Found");
+                .hasMessage("MCP session with server terminated");
     }
 
     @RepeatedTest(5)
