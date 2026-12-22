@@ -19,6 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
 
@@ -64,7 +65,15 @@ public class ErrorHandlerImpl
                 if (webApplicationException.getCause() instanceof McpException mcpException) {
                     throw mcpException;
                 }
-                throw webApplicationException;
+                if (response.isCommitted()) {
+                    throw webApplicationException;
+                }
+                try {
+                    response.sendError(webApplicationException.getResponse().getStatus());
+                }
+                catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
             }
 
             case InterruptedException _ -> {
