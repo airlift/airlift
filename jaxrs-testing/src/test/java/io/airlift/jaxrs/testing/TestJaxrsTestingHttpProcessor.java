@@ -1,5 +1,7 @@
 package io.airlift.jaxrs.testing;
 
+import com.google.common.util.concurrent.ListenableFuture;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.HeaderName;
 import io.airlift.http.client.HttpStatus;
 import io.airlift.http.client.Request;
@@ -15,18 +17,23 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
 
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static io.airlift.http.client.AsyncBodyGenerator.asyncBodyGenerator;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.Request.Builder.prepareGet;
+import static io.airlift.http.client.Request.Builder.preparePost;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static java.net.HttpURLConnection.HTTP_OK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 public class TestJaxrsTestingHttpProcessor
 {
-    private static final TestingHttpClient HTTP_CLIENT =
-            new TestingHttpClient(new JaxrsTestingHttpProcessor(URI.create("http://fake.invalid/"), new GetItResource()));
+    private static final JaxrsTestingHttpProcessor PROCESSOR = new JaxrsTestingHttpProcessor(URI.create("http://fake.invalid/"), new GetItResource());
+    private static final TestingHttpClient HTTP_CLIENT = new TestingHttpClient(PROCESSOR);
 
     @Test
     public void test()
@@ -57,6 +64,21 @@ public class TestJaxrsTestingHttpProcessor
         catch (TestingException e) {
             assertThat(e.getMessage()).isEqualTo("testException");
         }
+    }
+
+    @Test
+    public void testAsyncBody()
+    {
+        // the processor cannot read an asynchronous body, so it fails the body rather than leave its writes pending
+        AsyncBodyGenerator body = asyncBodyGenerator(directExecutor());
+        ListenableFuture<Void> write = body.write(ByteBuffer.allocate(1));
+        Request request = preparePost()
+                .setUri(URI.create("http://fake.invalid/get-it/get/xyz"))
+                .setBodyGenerator(body)
+                .build();
+
+        assertThatThrownBy(() -> PROCESSOR.handle(request)).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(write::get).hasCauseInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.airlift.http.client.testing;
 import com.google.common.util.concurrent.ForwardingListenableFuture;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.HttpClient;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.RequestStats;
@@ -46,6 +47,7 @@ public class TestingHttpClient
     {
         requireNonNull(request, "request is null");
         requireNonNull(responseHandler, "responseHandler is null");
+        rejectAsyncBody(request);
         checkState(!closed.get(), "client is closed");
 
         AtomicReference<String> state = new AtomicReference<>("SENDING_REQUEST");
@@ -60,6 +62,7 @@ public class TestingHttpClient
     {
         requireNonNull(request, "request is null");
         requireNonNull(responseHandler, "responseHandler is null");
+        rejectAsyncBody(request);
         checkState(!closed.get(), "client is closed");
         return execute(request, responseHandler, new AtomicReference<>("SENDING_REQUEST"));
     }
@@ -67,7 +70,22 @@ public class TestingHttpClient
     @Override
     public StreamingResponse executeStreaming(Request request)
     {
+        requireNonNull(request, "request is null");
+        rejectAsyncBody(request);
         throw new UnsupportedOperationException();
+    }
+
+    // the processor cannot send an asynchronous body, so the body fails rather than leave its writes pending,
+    // unless another request owns it
+    private static void rejectAsyncBody(Request request)
+    {
+        if (request.getBodyGenerator() instanceof AsyncBodyGenerator generator) {
+            IllegalArgumentException failure = new IllegalArgumentException("AsyncBodyGenerator is not supported");
+            if (generator.claim()) {
+                generator.fail(failure);
+            }
+            throw failure;
+        }
     }
 
     private <T, E extends Exception> T execute(Request request, ResponseHandler<T, E> responseHandler, AtomicReference<String> state)

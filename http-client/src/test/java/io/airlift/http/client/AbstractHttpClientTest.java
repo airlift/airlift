@@ -1528,7 +1528,7 @@ public abstract class AbstractHttpClientTest
         }
     }
 
-    private static class DefaultOnExceptionResponseHandler
+    protected static class DefaultOnExceptionResponseHandler
             implements ResponseHandler<Object, RuntimeException>
     {
         private final Object defaultObject;
