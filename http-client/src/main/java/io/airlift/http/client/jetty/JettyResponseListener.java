@@ -26,13 +26,13 @@ class JettyResponseListener<T, E extends Exception>
 
     private final Request request;
     private final JettyResponseFuture<T, E> future;
-    private final int maxLength;
+    private final long maxLength;
 
     private BodyConsumer<T, E> consumer;
     private long bytesReceived;
     private Throwable handlerFailure;
 
-    public JettyResponseListener(Request request, JettyResponseFuture<T, E> future, int maxLength)
+    public JettyResponseListener(Request request, JettyResponseFuture<T, E> future, long maxLength)
     {
         this.future = requireNonNull(future, "future is null");
         this.request = requireNonNull(request, "request is null");
@@ -79,7 +79,7 @@ class JettyResponseListener<T, E extends Exception>
     {
         ByteBuffer buffer = chunk.getByteBuffer();
         int remaining = buffer.remaining();
-        if (bytesReceived + remaining > maxLength) {
+        if (exceedsLimit(bytesReceived, remaining, maxLength)) {
             response.abort(bufferingCapacityExceeded());
             return;
         }
@@ -92,6 +92,12 @@ class JettyResponseListener<T, E extends Exception>
             return;
         }
         demander.run();
+    }
+
+    // compares without adding to the bytes received, which would overflow for a limit near Long.MAX_VALUE
+    static boolean exceedsLimit(long bytesReceived, int remaining, long maxLength)
+    {
+        return remaining > maxLength - bytesReceived;
     }
 
     private ResponseTooLargeException bufferingCapacityExceeded()
