@@ -13,6 +13,7 @@ import io.airlift.api.servertests.ServerTestBase;
 import io.airlift.api.validation.ValidatorException;
 import io.airlift.http.client.FullJsonResponseHandler.JsonResponse;
 import io.airlift.http.client.Request;
+import io.airlift.http.client.StringResponseHandler.StringResponse;
 import io.airlift.json.JsonCodec;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriBuilder;
@@ -32,6 +33,7 @@ import static io.airlift.http.client.FullJsonResponseHandler.createFullJsonRespo
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.Request.Builder.preparePatch;
 import static io.airlift.http.client.StaticBodyGenerator.createStaticBodyGenerator;
+import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static io.airlift.json.JsonCodec.jsonCodec;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -64,6 +66,40 @@ public class TestPatch
         JsonResponse<Fields> response = doRequest("{\"manifest\": null, \"mainItem\": \"main\"}");
         assertThat(response.getStatusCode()).isEqualTo(200);
         assertThat(response.getValue().fields()).containsExactly(Map.entry("manifest", "null"), Map.entry("mainItem", "main"));
+    }
+
+    @Test
+    public void testMissingBody()
+    {
+        URI uri = UriBuilder.fromUri(baseUri).path("public/api/v1/package").build();
+        Request request = preparePatch().setUri(uri).build();
+        StringResponse response = httpClient.execute(request, createStringResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(400);
+        assertThat(response.getBody()).contains("Missing request body");
+
+        for (String json : List.of("", " ", "null")) {
+            response = httpClient.execute(buildRequest(json), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(400);
+            assertThat(response.getBody()).contains("Missing request body");
+        }
+    }
+
+    @Test
+    public void testNonObjectBody()
+    {
+        for (String json : List.of("[1]", "\"x\"", "true", "123")) {
+            StringResponse response = httpClient.execute(buildRequest(json), createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(400);
+            assertThat(response.getBody()).contains("Request body must be a JSON object");
+        }
+    }
+
+    @Test
+    public void testTrailingContent()
+    {
+        StringResponse response = httpClient.execute(buildRequest("{\"mainItem\": \"first\"} {\"mainItem\": \"second\"}"), createStringResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(400);
+        assertThat(response.getBody()).contains("Trailing token");
     }
 
     @Test
@@ -145,12 +181,16 @@ public class TestPatch
 
     private JsonResponse<Fields> doRequest(String json)
     {
+        return httpClient.execute(buildRequest(json), createFullJsonResponseHandler(FIELDS_JSON_CODEC));
+    }
+
+    private Request buildRequest(String json)
+    {
         URI uri = UriBuilder.fromUri(baseUri).path("public/api/v1/package").build();
-        Request request = preparePatch()
+        return preparePatch()
                 .setUri(uri)
                 .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
                 .setBodyGenerator(createStaticBodyGenerator(json, StandardCharsets.UTF_8))
                 .build();
-        return httpClient.execute(request, createFullJsonResponseHandler(FIELDS_JSON_CODEC));
     }
 }

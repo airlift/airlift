@@ -184,6 +184,7 @@ class SchemaBuilder
 
         if (modelResource.modifiers().contains(MULTIPART_RESOURCE_IS_FIRST_ITEM)) {
             schema.addProperty(modelResource.name(), buildSchema(modelResource, mode));
+            schema.addRequiredItem(modelResource.name());
         }
 
         schema.addProperty("files", new ArraySchema().items(new Schema<>().type("string").format("binary")).description("The files to upload"));
