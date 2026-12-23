@@ -133,9 +133,9 @@ class JettyResponseListener<T, E extends Exception>
     public void onComplete(Result result)
     {
         // A request with a body may complete on the thread that ends its send, such as the thread
-        // reading the HTTP/2 connection, or after Jetty replays the response to a 401 or a
-        // redirect, on whichever thread ends that exchange. So the client's executor runs every
-        // successful completion of a request with a body.
+        // reading the HTTP/2 connection or a caller closing an async body, or after Jetty replays
+        // the response to a 401 or a redirect, on whichever thread ends that exchange. So the
+        // client's executor runs every successful completion of a request with a body.
         if (responseSucceeded && request.getBody() != null) {
             try {
                 executor.execute(() -> complete(result));

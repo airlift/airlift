@@ -8,6 +8,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ListMultimap;
 import com.google.common.net.HostAndPort;
 import com.google.common.primitives.Ints;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.BodyGenerator;
 import io.airlift.http.client.ByteBufferBodyGenerator;
 import io.airlift.http.client.FileBodyGenerator;
@@ -130,9 +131,11 @@ import java.util.stream.Stream;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.net.InetAddresses.isInetAddress;
+import static io.airlift.concurrent.MoreFutures.addExceptionCallback;
 import static io.airlift.http.client.ResponseHandlerUtils.propagate;
 import static io.airlift.http.client.ResponseHandlerUtils.sanitizeUri;
 import static io.airlift.node.AddressToHostname.tryDecodeHostnameToAddress;
@@ -791,6 +794,7 @@ public class JettyHttpClient
     public <T, E extends Exception> T execute(Request request, ResponseHandler<T, E> responseHandler)
             throws E
     {
+        checkNotAsyncBody(request);
         request = applyRequestFilters(request);
 
         Span span = startSpan(request);
@@ -823,6 +827,7 @@ public class JettyHttpClient
     @Override
     public StreamingResponse executeStreaming(Request request)
     {
+        checkNotAsyncBody(request);
         request = applyRequestFilters(request);
 
         Span span = startSpan(request);
@@ -1044,6 +1049,26 @@ public class JettyHttpClient
         requireNonNull(request, "request is null");
         requireNonNull(responseHandler, "responseHandler is null");
 
+        if (!(request.getBodyGenerator() instanceof AsyncBodyGenerator generator)) {
+            return internalExecuteAsync(request, responseHandler);
+        }
+        // the body belongs to the request that claimed it, which this request must not fail
+        checkState(generator.claim(), "body is already bound to a request");
+        // writes fail with the request rather than wait for a request that never ends
+        HttpResponseFuture<T> future;
+        try {
+            future = internalExecuteAsync(request, responseHandler);
+        }
+        catch (RuntimeException | Error e) {
+            generator.fail(e);
+            throw e;
+        }
+        addExceptionCallback(future, generator::fail);
+        return future;
+    }
+
+    private <T, E extends Exception> HttpResponseFuture<T> internalExecuteAsync(Request request, StreamingResponseHandler<T, E> responseHandler)
+    {
         try {
             request = applyRequestFilters(request);
         }
@@ -1066,6 +1091,14 @@ public class JettyHttpClient
         JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, maxLength, httpClient.getExecutor());
         jettyRequest.logResponseSize(listener::getBytesReceived);
 
+        // a request whose body failed before it was sent fails without acquiring a connection
+        Throwable abortCause = jettyRequest.request().getAbortCause();
+        if (abortCause != null) {
+            requestLogger.log(jettyRequest.info(), ResponseInfo.failed(Optional.empty(), Optional.of(abortCause)));
+            future.failed(abortCause);
+            return future;
+        }
+
         // the future leaves the set when it completes
         pendingResponses.add(future);
         try {
@@ -1084,6 +1117,15 @@ public class JettyHttpClient
             future.failed(e);
             return future;
         }
+        finally {
+            jettyRequest.asyncBody().ifPresent(body -> body.sent(jettyRequest.request()));
+        }
+    }
+
+    // an asynchronous body is owned by the asynchronous request that claims it, which fails the body when it fails
+    private static void checkNotAsyncBody(Request request)
+    {
+        checkArgument(!(request.getBodyGenerator() instanceof AsyncBodyGenerator), "AsyncBodyGenerator requires executeAsync");
     }
 
     private Request applyRequestFilters(Request request)
@@ -1146,12 +1188,21 @@ public class JettyHttpClient
         jettyRequest.method(finalRequest.getMethod());
         jettyRequest.headers(headers -> finalRequest.getHeaders().forEach(((headerName, values) -> headers.add(headerName.toString(), values))));
         BodyGenerator bodyGenerator = finalRequest.getBodyGenerator();
+        Optional<JettyAsyncBody> asyncBody = Optional.empty();
         if (bodyGenerator != null) {
             switch (bodyGenerator) {
                 case StaticBodyGenerator generator -> jettyRequest.body(new BytesRequestContent(generator.getBody()));
                 case ByteBufferBodyGenerator generator -> jettyRequest.body(new ByteBufferRequestContent(generator.getByteBuffers()));
                 case FileBodyGenerator generator -> jettyRequest.body(new PathRequestContent(generator.getContentType().toString(), generator.getPath(), sizedByteBufferPool));
                 case StreamingBodyGenerator generator -> jettyRequest.body(new InputStreamRequestContent(generator.contentType(), generator.source(), sizedByteBufferPool));
+                case AsyncBodyGenerator generator -> {
+                    JettyAsyncBody body = new JettyAsyncBody(generator.contentType());
+                    // the generator hands over its queued writes and any failure before the request takes the body,
+                    // so a body that already failed fails the request before it is sent
+                    generator.bind(body);
+                    jettyRequest.body(body.bind(jettyRequest));
+                    asyncBody = Optional.of(body);
+                }
             }
         }
 
@@ -1189,10 +1240,16 @@ public class JettyHttpClient
         RequestSizeListener requestSizeListener = new RequestSizeListener();
         jettyRequest.onRequestContent(requestSizeListener);
 
-        return new RequestContext(jettyRequest, RequestInfo.from(jettyRequest, requestTime), requestSizeListener, requestTime, loggingListener);
+        return new RequestContext(jettyRequest, RequestInfo.from(jettyRequest, requestTime), requestSizeListener, requestTime, loggingListener, asyncBody);
     }
 
-    private record RequestContext(HttpRequest request, RequestInfo info, RequestSizeListener sizeListener, long timestamp, Optional<HttpClientLoggingListener> loggingListener)
+    private record RequestContext(
+            HttpRequest request,
+            RequestInfo info,
+            RequestSizeListener sizeListener,
+            long timestamp,
+            Optional<HttpClientLoggingListener> loggingListener,
+            Optional<JettyAsyncBody> asyncBody)
     {
         // The log listener takes no response content events, so the size it logs comes from the listener the request is sent with
         void logResponseSize(LongSupplier responseSize)
