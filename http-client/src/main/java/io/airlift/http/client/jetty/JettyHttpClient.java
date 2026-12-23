@@ -71,6 +71,7 @@ import org.eclipse.jetty.client.transport.internal.HttpConnectionOverHTTP;
 import org.eclipse.jetty.compression.Compression;
 import org.eclipse.jetty.compression.client.CompressionContentDecoderFactory;
 import org.eclipse.jetty.http.HttpCookieStore;
+import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpScheme;
 import org.eclipse.jetty.http.HttpVersion;
 import org.eclipse.jetty.http2.client.HTTP2Client;
@@ -136,6 +137,7 @@ import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.net.InetAddresses.isInetAddress;
 import static io.airlift.concurrent.MoreFutures.addExceptionCallback;
+import static io.airlift.http.client.HeaderNames.ACCEPT_ENCODING;
 import static io.airlift.http.client.ResponseHandlerUtils.propagate;
 import static io.airlift.http.client.ResponseHandlerUtils.sanitizeUri;
 import static io.airlift.node.AddressToHostname.tryDecodeHostnameToAddress;
@@ -1188,7 +1190,13 @@ public class JettyHttpClient
         }
 
         jettyRequest.method(finalRequest.getMethod());
-        jettyRequest.headers(headers -> finalRequest.getHeaders().forEach(((headerName, values) -> headers.add(headerName.toString(), values))));
+        jettyRequest.headers(headers -> {
+            // the caller's Accept-Encoding replaces the one Jetty adds for the client's decoders
+            if (finalRequest.getHeaders().containsKey(ACCEPT_ENCODING)) {
+                headers.remove(HttpHeader.ACCEPT_ENCODING);
+            }
+            finalRequest.getHeaders().forEach((headerName, value) -> headers.add(headerName.toString(), value));
+        });
         BodyGenerator bodyGenerator = finalRequest.getBodyGenerator();
         if (bodyGenerator != null) {
             switch (bodyGenerator) {
