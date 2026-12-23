@@ -1,6 +1,7 @@
 package io.airlift.http.client.jetty;
 
 import com.google.common.util.concurrent.AbstractFuture;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.HttpClient;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.RequestStats;
@@ -183,6 +184,12 @@ class JettyResponseFuture<T, E extends Exception>
     private void fail(Throwable throwable)
     {
         stats.recordRequestFailed();
+
+        // Jetty fails the body when it aborts the exchange; failing it here as well keeps the rule local
+        // for a failure that reaches the handler without that, even when the handler recovers from it
+        if (request.getBodyGenerator() instanceof AsyncBodyGenerator generator) {
+            generator.fail(throwable);
+        }
 
         // give handler a chance to rewrite the exception or return a value instead
         if (throwable instanceof Exception) {

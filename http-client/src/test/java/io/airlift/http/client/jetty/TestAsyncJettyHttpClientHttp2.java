@@ -1,13 +1,19 @@
 package io.airlift.http.client.jetty;
 
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.HttpClient.HttpResponseFuture;
 import io.airlift.http.client.HttpClientConfig;
+import io.airlift.http.client.HttpRequestFilter;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.Response;
 import io.airlift.http.client.ResponseHandler;
 import io.airlift.http.client.ResponseMetadata;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
 import io.airlift.http.client.StreamingResponseHandler;
+import io.airlift.units.DataSize;
+import io.airlift.units.Duration;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -16,29 +22,44 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 import static com.google.common.base.Throwables.getCausalChain;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static com.google.common.util.concurrent.Uninterruptibles.sleepUninterruptibly;
+import static io.airlift.concurrent.Threads.daemonThreadsNamed;
+import static io.airlift.http.client.AsyncBodyGenerator.asyncBodyGenerator;
+import static io.airlift.http.client.HttpVersion.HTTP_1;
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.Request.Builder.preparePost;
 import static io.airlift.http.client.ResponseHandlerUtils.propagate;
 import static io.airlift.http.client.StaticBodyGenerator.createStaticBodyGenerator;
 import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
+import static io.airlift.units.DataSize.Unit.MEGABYTE;
+import static io.airlift.units.DataSize.Unit.TERABYTE;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.util.concurrent.Executors.newCachedThreadPool;
+import static java.util.concurrent.TimeUnit.DAYS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,6 +68,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class TestAsyncJettyHttpClientHttp2
         extends TestAsyncJettyHttpClient
 {
+    // a single idle stream already stalled the connection with the blocking streaming body
+    private static final int IDLE_STREAMS = 100;
+    private static final int ROUNDS = 100;
+    private static final int FRAME_SIZE = 64 * 1024;
+    private static final ExecutorService EXECUTOR = newCachedThreadPool(daemonThreadsNamed("async-body-%s"));
+
     @Override
     protected HttpClientConfig createClientConfig()
     {
@@ -291,6 +318,347 @@ public class TestAsyncJettyHttpClientHttp2
             assertThat(blockingFuture.get()).isEqualTo("firstlast");
             assertThat(unblocked.get()).isTrue();
             assertThat(heldFuture.get().getStatusCode()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    public void testIdleAsyncBodiesDoNotStallHttp2Connection()
+            throws Exception
+    {
+        // Idle full-duplex streams hold no client thread, so with fewer client threads than streams, an active stream on
+        // the same HTTP/2 connection keeps making round trips. The streams outlive the client's request timeout, and the
+        // active stream's response outgrows the client's size limit, which a streaming handler may raise.
+        HttpClientConfig config = createClientConfig()
+                .setMaxConnectionsPerServer(1)
+                .setMaxThreads(IDLE_STREAMS / 4)
+                .setMaxResponseContentLength(DataSize.of(1, MEGABYTE))
+                .setRequestTimeout(new Duration(1, SECONDS));
+        EchoStreamServlet servlet = new EchoStreamServlet(IDLE_STREAMS);
+        try (CloseableTestHttpServer server = newServerWithServlet(servlet);
+                JettyHttpClient client = server.createClient(config)) {
+            List<AsyncBodyGenerator> idleBodies = new ArrayList<>();
+            List<HttpResponseFuture<StatusResponse>> idleResponses = new ArrayList<>();
+            for (int i = 0; i < IDLE_STREAMS; i++) {
+                AsyncBodyGenerator body = asyncBodyGenerator(EXECUTOR);
+                idleBodies.add(body);
+                Request request = preparePost()
+                        .setUri(server.baseURI())
+                        .setBodyGenerator(body)
+                        .setRequestTimeout(new Duration(7, DAYS))
+                        .build();
+                idleResponses.add(client.executeAsync(request, createStatusResponseHandler()));
+            }
+            servlet.awaitStreamsOpened();
+
+            AsyncBodyGenerator activeBody = asyncBodyGenerator(EXECUTOR);
+            // the frame is reused, so each write must leave its position unchanged
+            ByteBuffer frame = ByteBuffer.allocate(FRAME_SIZE);
+            // a write queued before the request starts completes on the executor, not on the client thread that sends it
+            ListenableFuture<String> firstWriteThread = completionThread(activeBody.write(frame));
+            EchoByteCounter echo = new EchoByteCounter();
+            Request activeRequest = preparePost()
+                    .setUri(server.baseURI())
+                    .setBodyGenerator(activeBody)
+                    .setRequestTimeout(new Duration(7, DAYS))
+                    .setMaxResponseContentLength(DataSize.ofBytes(Long.MAX_VALUE))
+                    .build();
+            // the synchronous client rejects an asynchronous body, leaving it unclaimed and open
+            assertThatThrownBy(() -> client.execute(activeRequest, createStatusResponseHandler()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("AsyncBodyGenerator requires executeAsync");
+            HttpResponseFuture<Long> activeResponse = client.executeAsync(activeRequest, echo);
+            // a second request cannot take the body, and leaves it to the first
+            assertThatThrownBy(() -> client.executeAsync(activeRequest, echo)).isInstanceOf(IllegalStateException.class);
+            assertThat(firstWriteThread.get(10, SECONDS)).startsWith("async-body-");
+            echo.awaitReceived(FRAME_SIZE);
+            for (int round = 2; round <= ROUNDS; round++) {
+                activeBody.write(frame).get(10, SECONDS);
+                echo.awaitReceived((long) round * FRAME_SIZE);
+            }
+
+            sleepUninterruptibly(1500, MILLISECONDS);
+            activeBody.write(frame).get(10, SECONDS);
+            echo.awaitReceived((long) (ROUNDS + 1) * FRAME_SIZE);
+
+            idleBodies.forEach(AsyncBodyGenerator::close);
+            activeBody.close();
+            for (HttpResponseFuture<StatusResponse> idleResponse : idleResponses) {
+                assertThat(idleResponse.get(10, SECONDS).getStatusCode()).isEqualTo(200);
+            }
+            assertThat(activeResponse.get(10, SECONDS)).isEqualTo((long) (ROUNDS + 1) * FRAME_SIZE);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testAbortedAsyncBody()
+            throws Exception
+    {
+        // Failing the body or cancelling the response fails the request, even one not yet sent or stalled on flow
+        // control, and fails the write in flight, the queued write, and later writes. The reset streams return their
+        // flow control window to the connection.
+        UploadServlet servlet = new UploadServlet();
+        try (CloseableTestHttpServer server = newServerWithServlet(servlet);
+                AutoCloseable _ = servlet.released::countDown;
+                JettyHttpClient client = server.createClient(createClientConfig().setMaxConnectionsPerServer(1))) {
+            IOException failure = new IOException("body failed");
+            AsyncBodyGenerator unsentBody = asyncBodyGenerator(EXECUTOR);
+            unsentBody.fail(failure);
+            // the request fails with the body's failure rather than try to connect where nothing listens
+            Request unsent = preparePost()
+                    .setUri(URI.create("http://127.0.0.1:1"))
+                    .setBodyGenerator(unsentBody)
+                    .build();
+            assertThatThrownBy(() -> client.executeAsync(unsent, createStatusResponseHandler()).get(10, SECONDS)).hasRootCause(failure);
+
+            HttpResponseFuture<StatusResponse> failed = abortAsyncBody(server, client, servlet, (body, _) -> body.fail(failure), failure);
+            assertThatThrownBy(() -> failed.get(10, SECONDS)).hasRootCause(failure);
+            assertThat(abortAsyncBody(server, client, servlet, (_, response) -> response.cancel(true), RequestCancelledException.INSTANCE)).isCancelled();
+
+            // larger than the connection's flow control window
+            Request upload = preparePost()
+                    .setUri(server.baseURI().resolve("/read"))
+                    .setBodyGenerator(createStaticBodyGenerator(new byte[2 * 1024 * 1024]))
+                    .build();
+            assertThat(client.executeAsync(upload, createStatusResponseHandler()).get(10, SECONDS).getStatusCode()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testAsyncBodyAfterEarlyResponse()
+            throws Exception
+    {
+        // When the server completes the response without reading the open body, the response is delivered
+        // and pending and later writes fail, whether or not the server resets the stream. A closed body is
+        // still sent in full.
+        try (CloseableTestHttpServer server = newServerWithServlet(new UploadServlet());
+                JettyHttpClient client = server.createClient(createClientConfig().setMaxConnectionsPerServer(1))) {
+            AsyncBodyGenerator body = asyncBodyGenerator(EXECUTOR);
+            List<ListenableFuture<Void>> writes = writePastFlowControlWindow(body);
+            List<ListenableFuture<String>> threads = writes.stream().map(TestAsyncJettyHttpClientHttp2::completionThread).toList();
+            Request request = preparePost()
+                    .setUri(server.baseURI().resolve("/done"))
+                    .setBodyGenerator(body)
+                    .build();
+            assertThat(client.executeAsync(request, createStatusResponseHandler()).get(10, SECONDS).getStatusCode()).isEqualTo(200);
+            assertThat(threads).allSatisfy(thread -> assertThat(thread.get(10, SECONDS)).startsWith("async-body-"));
+            assertThat(writes).allSatisfy(write -> assertThatThrownBy(write::get).isInstanceOf(ExecutionException.class));
+            assertThatThrownBy(() -> body.write(ByteBuffer.allocate(1)).get(10, SECONDS)).isInstanceOf(ExecutionException.class);
+
+            // HTTP/1.1 has no stream reset
+            AsyncBodyGenerator http1Body = asyncBodyGenerator(EXECUTOR);
+            Request http1Request = preparePost()
+                    .setUri(server.baseURI().resolve("/done"))
+                    .setBodyGenerator(http1Body)
+                    .setVersion(HTTP_1)
+                    .build();
+            assertThat(client.executeAsync(http1Request, createStatusResponseHandler()).get(10, SECONDS).getStatusCode()).isEqualTo(200);
+            assertThatThrownBy(() -> http1Body.write(ByteBuffer.allocate(1)).get(10, SECONDS)).isInstanceOf(ExecutionException.class);
+
+            // the server completes the HTTP/1.1 response before it reads the closed body
+            AsyncBodyGenerator closedBody = asyncBodyGenerator(EXECUTOR);
+            ListenableFuture<Void> closedWrite = closedBody.write(ByteBuffer.allocate(16 * 1024 * 1024));
+            closedBody.close();
+            Request closedRequest = preparePost()
+                    .setUri(server.baseURI().resolve("/read"))
+                    .setBodyGenerator(closedBody)
+                    .setVersion(HTTP_1)
+                    .build();
+            assertThat(client.executeAsync(closedRequest, createStatusResponseHandler()).get(10, SECONDS).getStatusCode()).isEqualTo(200);
+            closedWrite.get(10, SECONDS);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testAsyncBodyOfUnsentRequest()
+    {
+        // A pending write fails when the body fails before any request takes it
+        IOException bodyFailure = new IOException("body failed");
+        AsyncBodyGenerator failedBody = asyncBodyGenerator(EXECUTOR);
+        ListenableFuture<Void> failedWrite = failedBody.write(ByteBuffer.allocate(1));
+        failedBody.fail(bodyFailure);
+        assertThatThrownBy(() -> failedWrite.get(10, SECONDS)).hasCause(bodyFailure);
+
+        // or when executeAsync throws
+        AsyncBodyGenerator rejectedBody = asyncBodyGenerator(EXECUTOR);
+        ListenableFuture<Void> rejectedWrite = rejectedBody.write(ByteBuffer.allocate(1));
+        Request rejected = preparePost()
+                .setUri(URI.create("http://127.0.0.1:1"))
+                .setBodyGenerator(rejectedBody)
+                .setMaxResponseContentLength(DataSize.of(1, TERABYTE))
+                .build();
+        try (JettyHttpClient client = new JettyHttpClient("test", createClientConfig())) {
+            assertThatThrownBy(() -> client.executeAsync(rejected, createStatusResponseHandler())).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> rejectedWrite.get(10, SECONDS)).hasCauseInstanceOf(IllegalArgumentException.class);
+
+        // or when a request filter throws
+        IllegalStateException filterFailure = new IllegalStateException("filter failed");
+        HttpRequestFilter filter = _ -> {
+            throw filterFailure;
+        };
+        AsyncBodyGenerator filteredBody = asyncBodyGenerator(EXECUTOR);
+        ListenableFuture<Void> filteredWrite = filteredBody.write(ByteBuffer.allocate(1));
+        Request filtered = preparePost()
+                .setUri(URI.create("http://127.0.0.1:1"))
+                .setBodyGenerator(filteredBody)
+                .build();
+        try (JettyHttpClient client = new JettyHttpClient("test", createClientConfig(), List.of(filter))) {
+            assertThatThrownBy(() -> client.executeAsync(filtered, createStatusResponseHandler()).get(10, SECONDS)).hasCause(filterFailure);
+        }
+        assertThatThrownBy(() -> filteredWrite.get(10, SECONDS)).hasCause(filterFailure);
+
+        // and a write fails when the body's executor rejects its completion
+        RejectedExecutionException rejection = new RejectedExecutionException("executor is shut down");
+        AsyncBodyGenerator rejectingBody = asyncBodyGenerator(_ -> {
+            throw rejection;
+        });
+        rejectingBody.close();
+        assertThatThrownBy(() -> rejectingBody.write(ByteBuffer.allocate(1)).get(10, SECONDS)).hasCause(rejection);
+    }
+
+    private static HttpResponseFuture<StatusResponse> abortAsyncBody(
+            CloseableTestHttpServer server,
+            JettyHttpClient client,
+            UploadServlet servlet,
+            BiConsumer<AsyncBodyGenerator, HttpResponseFuture<?>> abort,
+            Throwable cause)
+            throws Exception
+    {
+        AsyncBodyGenerator body = asyncBodyGenerator(EXECUTOR);
+        Request request = preparePost()
+                .setUri(server.baseURI().resolve("/hold"))
+                .setBodyGenerator(body)
+                .build();
+        HttpResponseFuture<StatusResponse> response = client.executeAsync(request, createStatusResponseHandler());
+        assertThat(servlet.heldRequests.tryAcquire(10, SECONDS)).isTrue();
+        List<ListenableFuture<Void>> writes = writePastFlowControlWindow(body);
+        List<ListenableFuture<String>> threads = writes.stream().map(TestAsyncJettyHttpClientHttp2::completionThread).toList();
+        abort.accept(body, response);
+        assertThat(threads).allSatisfy(thread -> assertThat(thread.get(10, SECONDS)).startsWith("async-body-"));
+        assertThat(writes).allSatisfy(write -> assertThatThrownBy(write::get).hasCause(cause));
+        assertThatThrownBy(() -> body.write(ByteBuffer.allocate(1)).get(10, SECONDS)).hasCause(cause);
+        return response;
+    }
+
+    private static List<ListenableFuture<Void>> writePastFlowControlWindow(AsyncBodyGenerator body)
+    {
+        // the server does not read, so the first write stays in flight and the second stays queued
+        return List.of(body.write(ByteBuffer.allocate(16 * 1024 * 1024)), body.write(ByteBuffer.allocate(1)));
+    }
+
+    private static ListenableFuture<String> completionThread(ListenableFuture<?> future)
+    {
+        SettableFuture<String> thread = SettableFuture.create();
+        future.addListener(() -> thread.set(Thread.currentThread().getName()), directExecutor());
+        return thread;
+    }
+
+    private static final class EchoStreamServlet
+            extends HttpServlet
+    {
+        private final CountDownLatch streamsOpened;
+
+        EchoStreamServlet(int streams)
+        {
+            streamsOpened = new CountDownLatch(streams);
+        }
+
+        void awaitStreamsOpened()
+        {
+            assertThat(awaitUninterruptibly(streamsOpened, 10, SECONDS)).isTrue();
+        }
+
+        @Override
+        protected void service(HttpServletRequest request, HttpServletResponse response)
+                throws IOException
+        {
+            response.setStatus(200);
+            response.flushBuffer();
+            streamsOpened.countDown();
+            InputStream input = request.getInputStream();
+            OutputStream output = response.getOutputStream();
+            byte[] buffer = new byte[8192];
+            for (int length = input.read(buffer); length >= 0; length = input.read(buffer)) {
+                output.write(buffer, 0, length);
+                output.flush();
+            }
+        }
+    }
+
+    private static final class EchoByteCounter
+            implements StreamingResponseHandler<Long, RuntimeException>
+    {
+        private final AtomicLong received = new AtomicLong();
+        // each arrival of content, or the failure
+        private final BlockingQueue<Optional<Exception>> events = new LinkedBlockingQueue<>();
+
+        void awaitReceived(long bytes)
+                throws InterruptedException
+        {
+            while (received.get() < bytes) {
+                assertThat(events.poll(10, SECONDS)).isEmpty();
+            }
+        }
+
+        @Override
+        public Long handleException(Request request, Exception exception)
+        {
+            events.add(Optional.of(exception));
+            throw propagate(request, exception);
+        }
+
+        @Override
+        public BodyConsumer<Long, RuntimeException> handleHeaders(Request request, ResponseMetadata response)
+        {
+            return new BodyConsumer<>()
+            {
+                @Override
+                public void accept(ByteBuffer content)
+                {
+                    received.addAndGet(content.remaining());
+                    events.add(Optional.empty());
+                }
+
+                @Override
+                public Long complete()
+                {
+                    return received.get();
+                }
+            };
+        }
+    }
+
+    private static final class UploadServlet
+            extends HttpServlet
+    {
+        private final Semaphore heldRequests = new Semaphore(0);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        @Override
+        protected void service(HttpServletRequest request, HttpServletResponse response)
+                throws IOException
+        {
+            switch (request.getRequestURI()) {
+                case "/hold" -> {
+                    // commit the response, then hold the request without reading its body
+                    response.flushBuffer();
+                    heldRequests.release();
+                    assertThat(awaitUninterruptibly(released, 30, SECONDS)).isTrue();
+                }
+                case "/read" -> {
+                    // complete the response, then read the body
+                    response.setContentLength(0);
+                    response.flushBuffer();
+                    request.getInputStream().transferTo(OutputStream.nullOutputStream());
+                }
+                default -> {
+                    // complete the response without reading the body
+                }
+            }
         }
     }
 

@@ -136,10 +136,10 @@ class JettyResponseListener<T, E extends Exception>
     public void onComplete(Result result)
     {
         // When the response ends before the request, the exchange completes on the thread that
-        // ends the send, such as the thread reading the HTTP/2 connection, and Jetty may reuse the
-        // receiving thread for that. So only a completion on the receiving thread that saw the
-        // request already ended runs inline, and the client's executor runs every other completion
-        // after a response success.
+        // ends the send, such as the thread reading the HTTP/2 connection or a caller closing an
+        // async body, and Jetty may reuse the receiving thread for that. So only a completion on
+        // the receiving thread that saw the request already ended runs inline, and the client's
+        // executor runs every other completion after a response success.
         if (responseSucceeded && receiverThread != Thread.currentThread()) {
             try {
                 executor.execute(() -> complete(result));
