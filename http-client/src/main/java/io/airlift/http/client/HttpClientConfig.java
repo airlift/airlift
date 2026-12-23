@@ -121,6 +121,7 @@ public class HttpClientConfig
     private DataSize http2InitialStreamReceiveWindowSize = DataSize.of(16, MEGABYTE);
     private DataSize http2InputBufferSize = DataSize.of(8, KILOBYTE);
     private DataSize http2MaxFrameSize = DataSize.of(16, KILOBYTE);
+    private int http2ConnectionStripes = 1;
 
     private String logPath = "var/log/";
     private boolean logEnabled;
@@ -574,6 +575,20 @@ public class HttpClientConfig
     public HttpClientConfig setHttp2MaxFrameSize(DataSize http2MaxFrameSize)
     {
         this.http2MaxFrameSize = http2MaxFrameSize;
+        return this;
+    }
+
+    @Min(1)
+    public int getHttp2ConnectionStripes()
+    {
+        return http2ConnectionStripes;
+    }
+
+    @Config("http-client.http2.connection-stripes")
+    @ConfigDescription("Connection stripes per server for HTTP/2-only requests (explicit HTTP/2 version, or cleartext), when HTTP/2 is enabled; per-server limits and destination stats apply to each stripe")
+    public HttpClientConfig setHttp2ConnectionStripes(int http2ConnectionStripes)
+    {
+        this.http2ConnectionStripes = http2ConnectionStripes;
         return this;
     }
 
