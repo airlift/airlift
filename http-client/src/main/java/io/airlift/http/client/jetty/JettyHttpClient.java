@@ -1053,14 +1053,15 @@ public class JettyHttpClient
             return new FailedHttpResponseFuture<>(e);
         }
 
+        long maxLength = getMaxResponseLength(request, responseHandler);
+
         Span span = startSpan(request);
         request = injectTracing(request, span);
 
         RequestContext jettyRequest = buildRequestContext(request);
 
-        DataSize maxResponseContentLength = getMaxResponseContentLength(request);
         JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete);
-        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, Ints.saturatedCast(maxResponseContentLength.toBytes()));
+        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, maxLength);
         jettyRequest.logResponseSize(listener::getBytesReceived);
 
         try {
@@ -1201,6 +1202,16 @@ public class JettyHttpClient
                                 e instanceof InterruptedException ||
                                 e instanceof IllegalArgumentException ||
                                 e instanceof IllegalStateException);
+    }
+
+    private long getMaxResponseLength(Request request, StreamingResponseHandler<?, ?> responseHandler)
+    {
+        if (responseHandler instanceof BufferingResponseHandler) {
+            // a buffered body is held in memory and indexed by int
+            return Ints.saturatedCast(getMaxResponseContentLength(request).toBytes());
+        }
+        // a streaming handler does not hold the body in memory, so a request may raise its limit past the client's
+        return request.getMaxResponseContentLength().orElse(maxResponseContentLength).toBytes();
     }
 
     private DataSize getMaxResponseContentLength(Request request)
