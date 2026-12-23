@@ -14,7 +14,9 @@
 package io.airlift.http.server.testing;
 
 import com.google.inject.Binder;
+import com.google.inject.Inject;
 import com.google.inject.Key;
+import com.google.inject.Provider;
 import com.google.inject.Scopes;
 import io.airlift.configuration.AbstractConfigurationAwareModule;
 import io.airlift.discovery.client.AnnouncementHttpServerInfo;
@@ -29,6 +31,10 @@ import io.airlift.http.server.HttpServerInfoProvider;
 import io.airlift.http.server.HttpsConfig;
 import io.airlift.http.server.LocalAnnouncementHttpServerInfo;
 import io.airlift.http.server.ServerFeature;
+import io.airlift.http.server.tracing.TracingServletFilter;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.TracerProvider;
 import jakarta.annotation.Nullable;
 import jakarta.servlet.Filter;
 
@@ -108,7 +114,9 @@ public class TestingHttpServerModule
 
         newOptionalBinder(binder, qualifiedKey(ClientCertificate.class)).setDefault().toInstance(ClientCertificate.NONE);
         newSetBinder(binder, qualifiedKey(ServerFeature.class));
-        newSetBinder(binder, qualifiedKey(Filter.class));
+        newSetBinder(binder, qualifiedKey(Filter.class)).addBinding()
+                .toProvider(new TracingServletFilterProvider())
+                .in(Scopes.SINGLETON);
         newSetBinder(binder, qualifiedKey(HttpResourceBinding.class));
 
         newOptionalBinder(binder, qualifiedKey(HttpConfig.class));
@@ -134,5 +142,30 @@ public class TestingHttpServerModule
         return qualifier
                 .map(annotation -> Key.get(type, annotation))
                 .orElseGet(() -> Key.get(type));
+    }
+
+    private static class TracingServletFilterProvider
+            implements Provider<TracingServletFilter>
+    {
+        private OpenTelemetry openTelemetry = OpenTelemetry.noop();
+        private Tracer tracer = TracerProvider.noop().get("noop");
+
+        @Inject(optional = true)
+        public void setOpenTelemetry(OpenTelemetry openTelemetry)
+        {
+            this.openTelemetry = requireNonNull(openTelemetry, "openTelemetry is null");
+        }
+
+        @Inject(optional = true)
+        public void setTracer(Tracer tracer)
+        {
+            this.tracer = requireNonNull(tracer, "tracer is null");
+        }
+
+        @Override
+        public TracingServletFilter get()
+        {
+            return new TracingServletFilter(openTelemetry, tracer);
+        }
     }
 }
