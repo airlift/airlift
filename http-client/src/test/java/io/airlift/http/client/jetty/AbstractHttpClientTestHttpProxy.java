@@ -20,6 +20,7 @@ import io.airlift.http.client.Response;
 import io.airlift.http.client.ResponseHandler;
 import io.airlift.http.client.StreamingResponse;
 import io.airlift.http.client.TestingHttpProxy;
+import org.junit.jupiter.api.AfterEach;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -79,6 +80,34 @@ public abstract class AbstractHttpClientTestHttpProxy
             throws Exception
     {
         return new TestingHttpProxy(keystore);
+    }
+
+    private TestingHttpProxy testingHttpProxy;
+
+    @Override
+    protected HttpClientConfig proxyConfig(HttpClientConfig config)
+            throws Exception
+    {
+        if (testingHttpProxy == null) {
+            testingHttpProxy = createTestingHttpProxy();
+        }
+        return config.setHttpProxy(testingHttpProxy.getHostAndPort());
+    }
+
+    @Override
+    protected boolean isProxied()
+    {
+        return true;
+    }
+
+    @AfterEach
+    void closeProxy()
+            throws Exception
+    {
+        if (testingHttpProxy != null) {
+            testingHttpProxy.close();
+            testingHttpProxy = null;
+        }
     }
 
     public static class ProxyResponseHandler<T, E extends Exception>
