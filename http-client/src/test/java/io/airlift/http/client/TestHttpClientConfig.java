@@ -21,6 +21,7 @@ import com.google.inject.ConfigurationException;
 import io.airlift.configuration.testing.ConfigAssertions;
 import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
@@ -81,6 +82,7 @@ public class TestHttpClientConfig
                 .setHttp2InitialStreamReceiveWindowSize(DataSize.of(16, MEGABYTE))
                 .setHttp2InputBufferSize(DataSize.of(8, KILOBYTE))
                 .setHttp2MaxFrameSize(DataSize.of(16, KILOBYTE))
+                .setHttp2ConnectionStripes(1)
                 .setSelectorCount(2)
                 .setRecordRequestComplete(true)
                 .setConnectBlocking(false)
@@ -141,6 +143,7 @@ public class TestHttpClientConfig
                 .put("http-client.http2.stream-receive-window-size", "7MB")
                 .put("http-client.http2.input-buffer-size", "1MB")
                 .put("http-client.http2.max-frame-size", "2MB")
+                .put("http-client.http2.connection-stripes", "4")
                 .put("http-client.selector-count", "16")
                 .put("http-client.record-request-complete", "false")
                 .put("http-client.use-blocking-connect", "true")
@@ -198,6 +201,7 @@ public class TestHttpClientConfig
                 .setHttp2InitialStreamReceiveWindowSize(DataSize.of(7, MEGABYTE))
                 .setHttp2InputBufferSize(DataSize.of(1, MEGABYTE))
                 .setHttp2MaxFrameSize(DataSize.of(2, MEGABYTE))
+                .setHttp2ConnectionStripes(4)
                 .setSelectorCount(16)
                 .setRecordRequestComplete(false)
                 .setConnectBlocking(true)
@@ -248,6 +252,8 @@ public class TestHttpClientConfig
         assertFailsValidation(new HttpClientConfig().setIdleTimeout(null), "idleTimeout", "must not be null", NotNull.class);
         assertFailsValidation(new HttpClientConfig().setAutomaticHttpsSharedSecret("a".repeat(31)), "automaticHttpsSharedSecret", "size must be between 32 and 2147483647", Size.class);
         assertValidates(new HttpClientConfig().setAutomaticHttpsSharedSecret("a".repeat(32)));
+        assertFailsValidation(new HttpClientConfig().setHttp2ConnectionStripes(0), "http2ConnectionStripes", "must be greater than or equal to 1", Min.class);
+        assertValidates(new HttpClientConfig().setHttp2ConnectionStripes(1));
     }
 
     @Test

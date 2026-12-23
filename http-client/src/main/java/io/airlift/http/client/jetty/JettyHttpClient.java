@@ -70,6 +70,7 @@ import org.eclipse.jetty.client.transport.internal.HttpConnectionOverHTTP;
 import org.eclipse.jetty.compression.Compression;
 import org.eclipse.jetty.compression.client.CompressionContentDecoderFactory;
 import org.eclipse.jetty.http.HttpCookieStore;
+import org.eclipse.jetty.http.HttpScheme;
 import org.eclipse.jetty.http.HttpVersion;
 import org.eclipse.jetty.http2.client.HTTP2Client;
 import org.eclipse.jetty.http2.client.transport.ClientConnectionFactoryOverHTTP2;
@@ -119,6 +120,7 @@ import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -175,6 +177,7 @@ public class JettyHttpClient
     private final Duration requestTimeout;
     private final Duration idleTimeout;
     private final boolean recordRequestComplete;
+    private final int http2ConnectionStripes;
     private final boolean logEnabled;
     private final MonitoredQueuedThreadPoolMBean monitoredQueuedThreadPoolMBean;
     private final ConnectionStats connectionStats;
@@ -275,6 +278,7 @@ public class JettyHttpClient
         requestTimeout = config.getRequestTimeout();
         idleTimeout = config.getIdleTimeout();
         recordRequestComplete = config.getRecordRequestComplete();
+        http2ConnectionStripes = config.isHttp2Enabled() ? config.getHttp2ConnectionStripes() : 1;
 
         SslContextFactory.Client sslContextFactory = maybeSslContextFactory.orElseGet(() -> getSslContextFactory(config, environment));
 
@@ -595,6 +599,19 @@ public class JettyHttpClient
         // The first is the most preferred, the last is the least preferred, but
         // the protocol version to use can be explicitly specified in the request.
         return new HttpClientTransportDynamic(connector, protocols.build().toArray(new ClientConnectionFactory.Info[0]));
+    }
+
+    /**
+     * For a client with HTTP/2 enabled, returns whether Jetty can only send the request over HTTP/2. A request with an
+     * explicit HTTP/2 version is sent only over HTTP/2. Without an explicit version, a cleartext request uses HTTP/2
+     * with prior knowledge, but an HTTPS request negotiates HTTP/2 or HTTP/1.1 with ALPN.
+     */
+    private static boolean isHttp2Only(HttpRequest request)
+    {
+        if (request.isVersionExplicit()) {
+            return request.getVersion() == HttpVersion.HTTP_2;
+        }
+        return !HttpScheme.isSecure(request.getScheme());
     }
 
     private static void setKeepAlive(SelectableChannel selectable, Duration tcpKeepAliveIdleTime)
@@ -1111,6 +1128,11 @@ public class JettyHttpClient
                 case HTTP_3 -> jettyRequest.version(HttpVersion.HTTP_3);
             }
         });
+        if (http2ConnectionStripes > 1 && isHttp2Only(jettyRequest)) {
+            // The tag is part of the key of a Jetty destination, so each stripe has its own connection pool and per-destination limits.
+            // A random stripe, unlike a counter shared by all servers, cannot fall into step with callers that cycle through servers.
+            jettyRequest.tag(ThreadLocalRandom.current().nextInt(http2ConnectionStripes));
+        }
 
         jettyRequest.method(finalRequest.getMethod());
         jettyRequest.headers(headers -> finalRequest.getHeaders().forEach(((headerName, values) -> headers.add(headerName.toString(), values))));

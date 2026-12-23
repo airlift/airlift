@@ -13,8 +13,11 @@
  */
 package io.airlift.http.client.jetty;
 
+import io.airlift.http.client.EchoServlet;
+import io.airlift.http.client.HeaderName;
 import io.airlift.http.client.HttpClientConfig;
 import io.airlift.http.client.Request;
+import io.airlift.http.client.TestingHttpServer;
 import io.airlift.units.DataSize;
 import org.eclipse.jetty.http.HttpFields;
 import org.eclipse.jetty.http.HttpStatus;
@@ -31,11 +34,18 @@ import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.util.Callback;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import static com.google.common.io.Resources.getResource;
+import static io.airlift.http.client.HttpVersion.HTTP_1;
+import static io.airlift.http.client.HttpVersion.HTTP_2;
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static io.airlift.units.DataSize.Unit.KILOBYTE;
@@ -44,12 +54,58 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 public class TestJettyHttpClientHttp2Settings
 {
+    private static final HeaderName REMOTE_PORT_HEADER = HeaderName.of("remotePort");
+
     @Test
     public void testMaxFrameSize()
             throws Exception
     {
         assertThat(advertisedMaxFrameSize(new HttpClientConfig())).isEqualTo(16 * 1024);
         assertThat(advertisedMaxFrameSize(new HttpClientConfig().setHttp2MaxFrameSize(DataSize.of(128, KILOBYTE)))).isEqualTo(128 * 1024);
+    }
+
+    @Test
+    @Timeout(30)
+    public void testConnectionStripes()
+            throws Exception
+    {
+        assertThat(connectionCount(false, new HttpClientConfig().setHttp2Enabled(true), Optional.empty())).isEqualTo(1);
+        assertThat(connectionCount(false, new HttpClientConfig().setHttp2ConnectionStripes(4), Optional.empty())).isEqualTo(1);
+
+        HttpClientConfig config = new HttpClientConfig()
+                .setHttp2Enabled(true)
+                .setHttp2ConnectionStripes(4)
+                .setTrustStorePath(getResource("localhost.truststore").getPath())
+                .setTrustStorePassword("changeit");
+        assertThat(connectionCount(false, config, Optional.of(HTTP_1))).isEqualTo(1);
+        assertThat(connectionCount(false, config, Optional.of(HTTP_2))).isEqualTo(4);
+        assertThat(connectionCount(true, config, Optional.of(HTTP_2))).isEqualTo(4);
+        // without an explicit version, a cleartext request can only use HTTP/2, but an HTTPS request may negotiate HTTP/1.1
+        assertThat(connectionCount(false, config, Optional.empty())).isEqualTo(4);
+        assertThat(connectionCount(true, config, Optional.empty())).isEqualTo(1);
+    }
+
+    /**
+     * Returns the number of connections that a client with the given configuration uses for sequential requests to a server.
+     */
+    private static int connectionCount(boolean https, HttpClientConfig config, Optional<io.airlift.http.client.HttpVersion> version)
+            throws Exception
+    {
+        Optional<String> keystore = https ? Optional.of(getResource("localhost.keystore").toString()) : Optional.empty();
+        try (TestingHttpServer server = new TestingHttpServer(keystore, new EchoServlet());
+                JettyHttpClient client = new JettyHttpClient("test", config)) {
+            Request request = prepareGet()
+                    .setUri(URI.create(server.baseURI().toASCIIString() + "/?remotePort="))
+                    .setVersion(version.orElse(null))
+                    .build();
+            // with requests spread at random over 4 connections, the chance that 100 requests miss one is about 1e-12
+            Set<String> remotePorts = new HashSet<>();
+            for (int i = 0; i < 100; i++) {
+                // an async request completes only after its connection is back in the pool, so the next request can reuse it
+                remotePorts.add(client.executeAsync(request, createStatusResponseHandler(200)).get().getHeader(REMOTE_PORT_HEADER).orElseThrow());
+            }
+            return remotePorts.size();
+        }
     }
 
     /**
