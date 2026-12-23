@@ -14,6 +14,7 @@ import io.airlift.units.DataSize;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
@@ -22,7 +23,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.ResponseHandlerUtils.propagate;
+import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static io.airlift.units.DataSize.Unit.BYTE;
+import static io.airlift.units.DataSize.Unit.KILOBYTE;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -65,8 +68,9 @@ public class TestAsyncJettyHttpClient
     {
         byte[] body = "0123456789abcdef".repeat(20 * 1024).getBytes(US_ASCII);
         for (boolean declareLength : new boolean[] {false, true}) {
+            // a streaming handler may raise its limit past the client's
             try (CloseableTestHttpServer server = newServerWithServlet(new PiecewiseResponseServlet(body, declareLength));
-                    JettyHttpClient client = server.createClient(createClientConfig())) {
+                    JettyHttpClient client = server.createClient(createClientConfig().setMaxResponseContentLength(DataSize.of(1, KILOBYTE)))) {
                 Request request = prepareGet()
                         .setUri(server.baseURI())
                         .setMaxResponseContentLength(DataSize.of(body.length, BYTE))
@@ -108,18 +112,45 @@ public class TestAsyncJettyHttpClient
         byte[] body = "0123456789abcdef".repeat(20 * 1024).getBytes(US_ASCII);
         for (boolean declareLength : new boolean[] {false, true}) {
             try (CloseableTestHttpServer server = newServerWithServlet(new PiecewiseResponseServlet(body, declareLength));
-                    JettyHttpClient client = server.createClient(createClientConfig())) {
+                    JettyHttpClient client = server.createClient(createClientConfig().setMaxResponseContentLength(DataSize.of(1, KILOBYTE)))) {
                 int maxLength = body.length - 1;
                 Request request = prepareGet()
                         .setUri(server.baseURI())
                         .setMaxResponseContentLength(DataSize.of(maxLength, BYTE))
                         .build();
-                FailingResponseHandler handler = new FailingResponseHandler(Stage.NONE);
-                assertThat(client.executeAsync(request, handler).get()).isNull();
-                assertThat(handler.handledException.get())
-                        .isInstanceOf(ResponseTooLargeException.class)
-                        .hasMessage("Buffering capacity " + maxLength + " exceeded");
+                assertResponseTooLarge(client, request, maxLength);
+
+                // a request without its own limit gets the client's
+                Request defaultLimitRequest = prepareGet()
+                        .setUri(server.baseURI())
+                        .build();
+                assertResponseTooLarge(client, defaultLimitRequest, DataSize.of(1, KILOBYTE).toBytes());
             }
+        }
+    }
+
+    private static void assertResponseTooLarge(JettyHttpClient client, Request request, long maxLength)
+            throws Exception
+    {
+        FailingResponseHandler handler = new FailingResponseHandler(Stage.NONE);
+        assertThat(client.executeAsync(request, handler).get()).isNull();
+        assertThat(handler.handledException.get())
+                .isInstanceOf(ResponseTooLargeException.class)
+                .hasMessage("Buffering capacity " + maxLength + " exceeded");
+    }
+
+    @Test
+    public void testBufferedResponseLimitCannotExceedClientLimit()
+    {
+        // a buffering handler holds the whole body in memory, so a request may only lower the client's limit
+        try (JettyHttpClient client = new JettyHttpClient(createClientConfig().setMaxResponseContentLength(DataSize.of(1, KILOBYTE)))) {
+            Request request = prepareGet()
+                    .setUri(URI.create("http://localhost:1"))
+                    .setMaxResponseContentLength(DataSize.of(2, KILOBYTE))
+                    .build();
+            assertThatThrownBy(() -> client.executeAsync(request, createStatusResponseHandler()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("must be less than or equal to maxResponseContentLength");
         }
     }
 
