@@ -60,6 +60,7 @@ public class JaxrsModule
         jaxrsBinder.bind(JaxRsJsonMapper.class);
         jaxrsBinder.bind(UnflushedCloseInterceptor.class);
         jaxrsBinder.bind(JsonParsingFeature.class, new JsonParsingFeature.Provider(qualifier));
+        jaxrsBinder.bind(RemoteAddressFeature.class);
 
         newOptionalBinder(binder, qualifiedKey(qualifier, MappingEnabled.class))
                 .setDefault()
