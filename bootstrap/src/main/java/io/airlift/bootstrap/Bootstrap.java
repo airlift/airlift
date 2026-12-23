@@ -44,9 +44,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.ErrorManager;
@@ -93,6 +95,7 @@ public class Bootstrap
     private boolean envInterpolation = true;
     private boolean useSystemProperties = true;
     private boolean quiet = parseBoolean(System.getProperty("airlift.quiet"));
+    private boolean logDefaultConfiguration = parseBooleanProperty("airlift.log-default-configuration", true);
     private boolean loadSecretsPlugins;
     private boolean skipErrorReporting;
 
@@ -195,6 +198,11 @@ public class Bootstrap
         return withQuiet(true);
     }
 
+    public Bootstrap doNotLogDefaultConfiguration()
+    {
+        return withLogDefaultConfiguration(false);
+    }
+
     public Bootstrap loadSecretsPlugins()
     {
         return withLoadSecretsPlugins(true);
@@ -214,6 +222,12 @@ public class Bootstrap
     public Bootstrap withQuiet(boolean quiet)
     {
         this.quiet = quiet;
+        return this;
+    }
+
+    public Bootstrap withLogDefaultConfiguration(boolean logDefaultConfiguration)
+    {
+        this.logDefaultConfiguration = logDefaultConfiguration;
         return this;
     }
 
@@ -311,7 +325,9 @@ public class Bootstrap
         List<Message> warnings = new ArrayList<>();
         configurationFactory = new ConfigurationFactory(properties, warning -> warnings.add(new Message(warning)));
 
-        Boolean quietConfig = configurationFactory.build(BootstrapConfig.class).isQuiet();
+        BootstrapConfig bootstrapConfig = configurationFactory.build(BootstrapConfig.class);
+        Boolean quietConfig = bootstrapConfig.isQuiet();
+        Boolean logDefaultConfigurationConfig = bootstrapConfig.isLogDefaultConfiguration();
 
         // initialize logging
         if (logging != null) {
@@ -382,9 +398,20 @@ public class Bootstrap
             throw new ApplicationConfigurationException(errors, warnings);
         }
 
+        boolean isQuiet = (quietConfig == null) ? quiet : quietConfig;
+        boolean shouldLogConfiguration = !isQuiet && log.isInfoEnabled();
+        SortedSet<ConfigRecord<?>> configRecords = (shouldLogConfiguration || !skipErrorReporting)
+                ? new ConfigurationInspector().inspect(configurationFactory)
+                : null;
+
         // Log effective configuration
-        if (!((quietConfig == null) ? quiet : quietConfig)) {
-            logConfiguration(configurationFactory);
+        if (shouldLogConfiguration) {
+            boolean shouldLogDefaultConfiguration = (logDefaultConfigurationConfig == null) ? logDefaultConfiguration : logDefaultConfigurationConfig;
+            logConfiguration(configRecords, shouldLogDefaultConfiguration);
+        }
+
+        if (!skipErrorReporting) {
+            addDefaultConfigurationWarnings(configRecords, warnings);
         }
 
         // Log any warnings
@@ -475,26 +502,23 @@ public class Bootstrap
         }
     }
 
-    private void logConfiguration(ConfigurationFactory configurationFactory)
+    private void logConfiguration(SortedSet<ConfigRecord<?>> configRecords, boolean logDefaultConfiguration)
     {
-        if (!log.isInfoEnabled()) {
-            return;
-        }
-
-        ColumnPrinter columnPrinter = makePrinterForConfiguration(configurationFactory);
+        ColumnPrinter columnPrinter = makePrinterForConfiguration(configRecords, logDefaultConfiguration);
         for (String line : columnPrinter.generateOutput()) {
             log.info(line);
         }
     }
 
-    private static ColumnPrinter makePrinterForConfiguration(ConfigurationFactory configurationFactory)
+    private static ColumnPrinter makePrinterForConfiguration(SortedSet<ConfigRecord<?>> configRecords, boolean logDefaultConfiguration)
     {
-        ConfigurationInspector configurationInspector = new ConfigurationInspector();
-
         ColumnPrinter columnPrinter = new ColumnPrinter("PROPERTY", "DEFAULT", "RUNTIME", "DESCRIPTION");
 
-        for (ConfigRecord<?> record : configurationInspector.inspect(configurationFactory)) {
+        for (ConfigRecord<?> record : configRecords) {
             for (ConfigAttribute attribute : record.getAttributes()) {
+                if (!logDefaultConfiguration && attribute.isDefault()) {
+                    continue;
+                }
                 columnPrinter.addValues(
                         attribute.getPropertyName(),
                         attribute.getDefaultValue(),
@@ -503,6 +527,35 @@ public class Bootstrap
             }
         }
         return columnPrinter;
+    }
+
+    private static void addDefaultConfigurationWarnings(SortedSet<ConfigRecord<?>> configRecords, List<Message> warnings)
+    {
+        Map<String, String> defaultConfiguredProperties = new TreeMap<>();
+        Set<String> nonDefaultConfiguredProperties = new HashSet<>();
+
+        for (ConfigRecord<?> record : configRecords) {
+            for (ConfigAttribute attribute : record.getAttributes()) {
+                attribute.getConfiguredPropertyName().ifPresent(propertyName -> {
+                    if (attribute.isDefault()) {
+                        defaultConfiguredProperties.putIfAbsent(propertyName, attribute.getDefaultValue());
+                    }
+                    else {
+                        nonDefaultConfiguredProperties.add(propertyName);
+                    }
+                });
+            }
+        }
+
+        defaultConfiguredProperties.keySet().removeAll(nonDefaultConfiguredProperties);
+        defaultConfiguredProperties.forEach((propertyName, defaultValue) ->
+                warnings.add(new Message("Configuration property '%s' is explicitly set to its default value '%s'".formatted(propertyName, defaultValue))));
+    }
+
+    private static boolean parseBooleanProperty(String name, boolean defaultValue)
+    {
+        String value = System.getProperty(name);
+        return (value == null) ? defaultValue : parseBoolean(value);
     }
 
     private static String suggest(String key, Set<String> knownProperties)

@@ -6,6 +6,7 @@ import io.airlift.configuration.ConfigHidden;
 public class BootstrapConfig
 {
     private Boolean quiet;
+    private Boolean logDefaultConfiguration;
 
     public Boolean isQuiet()
     {
@@ -17,6 +18,19 @@ public class BootstrapConfig
     public BootstrapConfig setQuiet(Boolean quiet)
     {
         this.quiet = quiet;
+        return this;
+    }
+
+    public Boolean isLogDefaultConfiguration()
+    {
+        return logDefaultConfiguration;
+    }
+
+    @Config("bootstrap.log-default-configuration")
+    @ConfigHidden
+    public BootstrapConfig setLogDefaultConfiguration(Boolean logDefaultConfiguration)
+    {
+        this.logDefaultConfiguration = logDefaultConfiguration;
         return this;
     }
 }
