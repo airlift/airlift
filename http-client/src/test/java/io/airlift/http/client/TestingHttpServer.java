@@ -24,6 +24,7 @@ import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
 import org.eclipse.jetty.ee11.servlet.ServletHolder;
 import org.eclipse.jetty.http2.server.HTTP2CServerConnectionFactory;
 import org.eclipse.jetty.http2.server.HTTP2ServerConnectionFactory;
+import org.eclipse.jetty.io.RateControl;
 import org.eclipse.jetty.server.ConnectionFactory;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.HttpConfiguration;
@@ -46,6 +47,8 @@ public class TestingHttpServer
         implements AutoCloseable
 {
     private static final String LOOPBACK_ADDRESS = "127.0.0.1";
+    // like an airlift HttpServer, which applies no HTTP/2 rate control unless http-server.http2.max-events-per-second is set
+    private static final RateControl.Factory NO_RATE_CONTROL = new RateControl.Factory() {};
 
     static {
         Logging logging = Logging.initialize();
@@ -129,6 +132,7 @@ public class TestingHttpServer
     {
         HttpConnectionFactory http1 = new HttpConnectionFactory(httpConfiguration);
         HTTP2CServerConnectionFactory http2c = new HTTP2CServerConnectionFactory(httpConfiguration);
+        http2c.setRateControlFactory(NO_RATE_CONTROL);
         return new ConnectionFactory[] {http1, http2c};
     }
 
@@ -140,6 +144,7 @@ public class TestingHttpServer
 
         SslConnectionFactory tls = new SslConnectionFactory(server, alpn.getProtocol());
         HTTP2ServerConnectionFactory http2 = new HTTP2ServerConnectionFactory(httpsConfiguration);
+        http2.setRateControlFactory(NO_RATE_CONTROL);
 
         return new ConnectionFactory[] {tls, alpn, http2, http1};
     }

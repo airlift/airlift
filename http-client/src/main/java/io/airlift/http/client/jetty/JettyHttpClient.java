@@ -118,6 +118,7 @@ import java.util.Queue;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
@@ -201,6 +202,7 @@ public class JettyHttpClient
     private final HttpClientLogger requestLogger;
     private final JettyClientDiagnostics clientDiagnostics;
     private final ByteBufferPool.Sized sizedByteBufferPool;
+    private final Set<JettyResponseFuture<?, ?>> pendingResponses = ConcurrentHashMap.newKeySet();
 
     public JettyHttpClient()
     {
@@ -1060,12 +1062,18 @@ public class JettyHttpClient
 
         RequestContext jettyRequest = buildRequestContext(request);
 
-        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete);
-        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, maxLength);
+        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete, pendingResponses);
+        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, maxLength, httpClient.getExecutor());
         jettyRequest.logResponseSize(listener::getBytesReceived);
 
+        // the future leaves the set when it completes
+        pendingResponses.add(future);
         try {
             return listener.send();
+        }
+        catch (Error e) {
+            future.failed(e);
+            throw e;
         }
         catch (RuntimeException e) {
             if (!(e instanceof RejectedExecutionException)) {
@@ -1357,6 +1365,12 @@ public class JettyHttpClient
         return requestLogger.getQueueSize();
     }
 
+    @VisibleForTesting
+    int getPendingResponseCount()
+    {
+        return pendingResponses.size();
+    }
+
     private static String dumpDestination(Destination destination)
     {
         long now = System.nanoTime();
@@ -1428,6 +1442,13 @@ public class JettyHttpClient
         return new Duration(nanos, NANOSECONDS).getValue(MILLISECONDS);
     }
 
+    /**
+     * Closes the client. Closing the client completes every response future still pending: a request that has not
+     * completed fails, unless its response handler is still running, in which case it completes when the handler returns.
+     * A streaming handler's {@code handleHeaders} or body consumer {@code accept} still running when close stops waiting
+     * for the client's threads may overlap that failure. The exception handlers of pending requests may run on the
+     * thread that calls close, so they must not wait on close or on other requests of this client.
+     */
     @PreDestroy
     @Override
     public void close()
@@ -1436,8 +1457,22 @@ public class JettyHttpClient
         // you will create a several second busy wait loop
         closeQuietly(httpClient);
         closeQuietly((LifeCycle) httpClient.getExecutor());
-        closeQuietly(httpClient.getScheduler());
-        requestLogger.close();
+        try {
+            // The pool drops the jobs still queued when it stops, without running or closing them, and with them
+            // any exchange whose completion was among them. A request submitted from here on is rejected.
+            for (JettyResponseFuture<?, ?> future : pendingResponses) {
+                try {
+                    future.clientClosed();
+                }
+                catch (RuntimeException e) {
+                    log.warn(e, "Error completing response future on close");
+                }
+            }
+        }
+        finally {
+            closeQuietly(httpClient.getScheduler());
+            requestLogger.close();
+        }
     }
 
     @Override
