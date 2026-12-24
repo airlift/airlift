@@ -12,6 +12,8 @@ import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.io.Content;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 import static io.airlift.http.client.ResponseHandlerUtils.sanitizeUri;
 import static java.util.Objects.requireNonNull;
@@ -27,16 +29,19 @@ class JettyResponseListener<T, E extends Exception>
     private final Request request;
     private final JettyResponseFuture<T, E> future;
     private final long maxLength;
+    private final Executor executor;
 
     private BodyConsumer<T, E> consumer;
     private long bytesReceived;
     private Throwable handlerFailure;
+    private volatile boolean responseSucceeded;
 
-    public JettyResponseListener(Request request, JettyResponseFuture<T, E> future, long maxLength)
+    public JettyResponseListener(Request request, JettyResponseFuture<T, E> future, long maxLength, Executor executor)
     {
         this.future = requireNonNull(future, "future is null");
         this.request = requireNonNull(request, "request is null");
         this.maxLength = maxLength;
+        this.executor = requireNonNull(executor, "executor is null");
     }
 
     long getBytesReceived()
@@ -113,6 +118,12 @@ class JettyResponseListener<T, E extends Exception>
     }
 
     @Override
+    public void onSuccess(Response response)
+    {
+        responseSucceeded = true;
+    }
+
+    @Override
     public void onFailure(Response response, Throwable failure)
     {
         consumer = null;
@@ -120,6 +131,24 @@ class JettyResponseListener<T, E extends Exception>
 
     @Override
     public void onComplete(Result result)
+    {
+        // A request with a body may complete on the thread that ends its send, such as the thread
+        // reading the HTTP/2 connection, or after Jetty replays the response to a 401 or a
+        // redirect, on whichever thread ends that exchange. So the client's executor runs every
+        // successful completion of a request with a body.
+        if (responseSucceeded && request.getBody() != null) {
+            try {
+                executor.execute(() -> complete(result));
+                return;
+            }
+            catch (RejectedExecutionException _) {
+                // the client is closing
+            }
+        }
+        complete(result);
+    }
+
+    private void complete(Result result)
     {
         // A failure thrown by the response handler is not passed back to its handleException
         if (handlerFailure != null) {
