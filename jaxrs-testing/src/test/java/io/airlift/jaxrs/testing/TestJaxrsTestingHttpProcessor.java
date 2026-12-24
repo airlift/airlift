@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 
-import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
+import static io.airlift.http.client.HeaderNames.ALLOW;
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static java.net.HttpURLConnection.HTTP_OK;
@@ -81,8 +81,8 @@ public class TestJaxrsTestingHttpProcessor
         StringResponse response = HTTP_CLIENT.execute(request, createStringResponseHandler());
 
         assertThat(response.getStatusCode()).isEqualTo(HTTP_OK);
-        assertThat(response.getHeader(CONTENT_TYPE)).hasValue("application/vnd.sun.wadl+xml");
-        assertThat(response.getBody()).startsWith("<?xml ").contains("<application ");
+        assertThat(response.getHeader(ALLOW)).isPresent();
+        assertThat(response.getHeader(ALLOW).orElseThrow()).contains("GET");
     }
 
     @Path("get-it")

@@ -1,29 +1,27 @@
 package io.airlift.mcp.operations;
 
 import com.google.common.collect.ImmutableMap;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.mcp.McpIdentity.Authenticated;
 import io.airlift.mcp.messages.MessageWriter;
 import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.JsonRpcResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Optional;
 
-import static jakarta.servlet.http.HttpServletResponse.SC_OK;
-
 public interface Operations
 {
-    void handleRpcRequest(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest);
+    void handleRpcRequest(HttpRequest request, HttpResponse response, Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest);
 
-    void handleRpcNotification(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest);
+    void handleRpcNotification(HttpRequest request, HttpResponse response, Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest);
 
-    void handleRpcResponse(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse);
+    void handleRpcResponse(HttpRequest request, HttpResponse response, Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse);
 
-    void handleRcpDeleteRequest(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated);
+    void handleRcpDeleteRequest(HttpRequest request, HttpResponse response, Authenticated<?> authenticated);
 
-    void handleRpcGetRequest(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated);
+    void handleRpcGetRequest(HttpRequest request, HttpResponse response, Authenticated<?> authenticated);
 
     static <T> T convertParams(JsonMapper jsonMapper, JsonRpcRequest<?> rpcRequest, Class<T> clazz)
     {
@@ -31,9 +29,9 @@ public interface Operations
         return jsonMapper.convertValue(value, clazz);
     }
 
-    static void writeResult(JsonMapper jsonMapper, MessageWriter messageWriter, HttpServletResponse response, Object requestId, Object result)
+    static void writeResult(JsonMapper jsonMapper, MessageWriter messageWriter, HttpResponse response, Object requestId, Object result)
     {
-        response.setStatus(SC_OK);
+        response.setStatus(200);
 
         JsonRpcResponse<?> rpcResponse = new JsonRpcResponse<>(requestId, Optional.empty(), Optional.of(result));
         messageWriter.write(jsonMapper.writeValueAsString(rpcResponse));

@@ -3,7 +3,6 @@ package io.airlift.api.binding;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.MapMaker;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.Multimaps;
 import com.google.common.collect.Sets;
@@ -20,18 +19,19 @@ import io.airlift.api.ApiOrderBy;
 import io.airlift.api.ApiParameter;
 import io.airlift.api.ApiResponseHeaders;
 import io.airlift.api.ApiValidateOnly;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.server.model.Invocable;
-import org.glassfish.jersey.server.model.Parameter;
-import org.glassfish.jersey.server.spi.internal.ValueParamProvider;
+import io.airlift.jaxrs.CustomParameterProvider;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Parameter;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static io.airlift.api.ApiOrderBy.ORDER_BY_PARAMETER_NAME;
@@ -50,16 +50,10 @@ import static io.airlift.api.responses.ApiException.notFound;
 import static java.util.Objects.requireNonNull;
 
 class SpecialApiTypeValueParamProvider
-        implements ValueParamProvider
+        implements CustomParameterProvider
 {
     private final Map<Class<? extends ApiId<?, ?>>, ApiIdLookup<? extends ApiId<?, ?>>> idLookups;
     private final JsonMapper jsonMapper;
-    // The name of a Jersey Parameter is fixed for the life of the resource model, but resolving it
-    // requires the matched resource method that is only available per request. Resolve it once on the
-    // first request and reuse it thereafter, keyed on the (stable) Parameter instance. The key must be
-    // compared by identity: Parameter implements value equality, so two parameters of the same type
-    // with the same annotations are equal and would otherwise share one name.
-    private final Map<Parameter, String> parameterNameCache = new MapMaker().weakKeys().makeMap();
 
     @Inject
     SpecialApiTypeValueParamProvider(Map<Class<? extends ApiId<?, ?>>, ApiIdLookup<? extends ApiId<?, ?>>> idLookups, JsonMapper jsonMapper)
@@ -69,50 +63,62 @@ class SpecialApiTypeValueParamProvider
     }
 
     @Override
-    public Function<ContainerRequest, ?> getValueProvider(Parameter parameter)
+    public boolean supports(Class<?> rawType, Type genericType, Annotation[] annotations)
     {
-        if (ApiValidateOnly.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> buildValidateOnly(containerRequest.getUriInfo());
-        }
-        if (ApiFilter.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> buildFilter(containerRequest.getUriInfo(), getParameterName(parameter, containerRequest));
-        }
-        if (ApiFilterList.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> buildFilterList(containerRequest.getUriInfo(), getParameterName(parameter, containerRequest));
-        }
-        if (ApiOrderBy.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> validate(parameter, buildOrderBy(containerRequest.getUriInfo()));
-        }
-        if (ApiHeader.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> {
-                ApiParameter apiParameter = requireNonNull(parameter.getAnnotation(ApiParameter.class), "ApiParameter is missing");
-                String headerName = apiParameter.name().isEmpty() ? buildHeaderName(getParameterName(parameter, containerRequest)) : apiParameter.name();
-                return buildHeader(containerRequest, headerName);
-            };
-        }
-        if (ApiModifier.class.isAssignableFrom(parameter.getRawType())) {
-            return containerRequest -> buildModifier(containerRequest.getUriInfo(), getParameterName(parameter, containerRequest));
-        }
-        if (ApiId.class.isAssignableFrom(parameter.getRawType())) {
-            String resourceId = buildResourceId(resourceFromPossibleId(parameter.getType()));
-            return containerRequest -> readId(containerRequest, resourceId, parameter.getRawType(), parameter.getAnnotation(ApiParameter.class));
-        }
-        if (ApiMultiPart.class.isAssignableFrom(parameter.getRawType())) {
-            return new MultiPartReader(parameter.getType(), jsonMapper);
-        }
-        if (ApiResponseHeaders.class.isAssignableFrom(parameter.getRawType())) {
-            return this::responseHeaders;
-        }
-        return null;
+        return ApiValidateOnly.class.isAssignableFrom(rawType)
+                || ApiFilter.class.isAssignableFrom(rawType)
+                || ApiFilterList.class.isAssignableFrom(rawType)
+                || ApiOrderBy.class.isAssignableFrom(rawType)
+                || ApiHeader.class.isAssignableFrom(rawType)
+                || ApiModifier.class.isAssignableFrom(rawType)
+                || ApiId.class.isAssignableFrom(rawType)
+                || ApiMultiPart.class.isAssignableFrom(rawType)
+                || ApiResponseHeaders.class.isAssignableFrom(rawType);
     }
 
     @Override
-    public PriorityType getPriority()
+    public Optional<CustomParameterExtractor> resolve(Parameter parameter)
     {
-        return Priority.HIGH;
+        Class<?> rawType = parameter.getType();
+        if (ApiValidateOnly.class.isAssignableFrom(rawType)) {
+            return Optional.of(requestContext -> buildValidateOnly(requestContext.getUriInfo()));
+        }
+        if (ApiFilter.class.isAssignableFrom(rawType)) {
+            String name = parameter.getName();
+            return Optional.of(requestContext -> buildFilter(requestContext.getUriInfo(), name));
+        }
+        if (ApiFilterList.class.isAssignableFrom(rawType)) {
+            String name = parameter.getName();
+            return Optional.of(requestContext -> buildFilterList(requestContext.getUriInfo(), name));
+        }
+        if (ApiOrderBy.class.isAssignableFrom(rawType)) {
+            return Optional.of(requestContext -> validate(parameter, buildOrderBy(requestContext.getUriInfo())));
+        }
+        if (ApiHeader.class.isAssignableFrom(rawType)) {
+            ApiParameter apiParameter = requireNonNull(parameter.getAnnotation(ApiParameter.class), "ApiParameter is missing");
+            String headerName = apiParameter.name().isEmpty() ? buildHeaderName(parameter.getName()) : apiParameter.name();
+            return Optional.of(requestContext -> buildHeader((HttpHeaders) requestContext, headerName));
+        }
+        if (ApiModifier.class.isAssignableFrom(rawType)) {
+            String name = parameter.getName();
+            return Optional.of(requestContext -> buildModifier(requestContext.getUriInfo(), name));
+        }
+        if (ApiId.class.isAssignableFrom(rawType)) {
+            String resourceId = buildResourceId(resourceFromPossibleId(parameter.getParameterizedType()));
+            ApiParameter apiParameter = parameter.getAnnotation(ApiParameter.class);
+            return Optional.of(requestContext -> readId(requestContext, resourceId, rawType, apiParameter));
+        }
+        if (ApiMultiPart.class.isAssignableFrom(rawType)) {
+            MultiPartReader reader = new MultiPartReader(parameter.getParameterizedType(), jsonMapper);
+            return Optional.of(reader::apply);
+        }
+        if (ApiResponseHeaders.class.isAssignableFrom(rawType)) {
+            return Optional.of(this::responseHeaders);
+        }
+        return Optional.empty();
     }
 
-    private ApiResponseHeaders responseHeaders(ContainerRequest containerRequest)
+    private ApiResponseHeaders responseHeaders(ContainerRequestContext containerRequest)
     {
         ApiResponseHeaders existingResponseHeaders = (ApiResponseHeaders) containerRequest.getProperty(ApiResponseHeaders.class.getName());
         if (existingResponseHeaders != null) {
@@ -140,40 +146,7 @@ class SpecialApiTypeValueParamProvider
         return orderBy;
     }
 
-    private String getParameterName(Parameter jerseyParameter, ContainerRequest containerRequest)
-    {
-        String cached = parameterNameCache.get(jerseyParameter);
-        if (cached != null) {
-            return cached;
-        }
-        String name = resolveParameterName(jerseyParameter, containerRequest);
-        parameterNameCache.put(jerseyParameter, name);
-        return name;
-    }
-
-    private static String resolveParameterName(Parameter jerseyParameter, ContainerRequest containerRequest)
-    {
-        Invocable invocable = containerRequest.getUriInfo().getMatchedResourceMethod().getInvocable();
-        List<Parameter> invocableParameters = invocable.getParameters();
-        int index = -1;
-        for (int i = 0; i < invocableParameters.size(); ++i) {
-            // must do identity comparison - only way of correlating parameter
-            if (invocableParameters.get(i) == jerseyParameter) {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0) {
-            throw new RuntimeException("Could not find matching parameter");
-        }
-        java.lang.reflect.Parameter[] parameters = invocable.getDefinitionMethod().getParameters();
-        if (index >= parameters.length) {
-            throw new RuntimeException("Not enough method parameters");
-        }
-        return parameters[index].getName();
-    }
-
-    private Object readId(ContainerRequest containerRequest, String resourceId, Class<?> rawType, ApiParameter apiParameter)
+    private Object readId(ContainerRequestContext containerRequest, String resourceId, Class<?> rawType, ApiParameter apiParameter)
     {
         String value = getParameterValue(containerRequest, resourceId, apiParameter, true);
 
@@ -194,7 +167,7 @@ class SpecialApiTypeValueParamProvider
                 if (rawValue.startsWith(lookupPrefix) && value.startsWith(lookupPrefix)) {
                     // raw value starts with annotation's prefix value - apply the builder on the decoded value sans the prefix
                     String adjustedValue = value.substring(lookupPrefix.length());
-                    return idLookup.lookup(containerRequest, adjustedValue)
+                    return idLookup.lookup(containerRequest.getRequest(), adjustedValue)
                             .orElseThrow(() -> notFound("%s not found: %s".formatted(rawType.getSimpleName(), value), ImmutableList.of(rawType.getSimpleName())));
                 }
             }
@@ -210,7 +183,7 @@ class SpecialApiTypeValueParamProvider
         return value;
     }
 
-    private static String getParameterValue(ContainerRequest containerRequest, String resourceId, ApiParameter apiParameter, boolean decode)
+    private static String getParameterValue(ContainerRequestContext containerRequest, String resourceId, ApiParameter apiParameter, boolean decode)
     {
         return (apiParameter.allowedValues().length == 1) ? apiParameter.allowedValues()[0] : containerRequest.getUriInfo().getPathParameters(decode).getFirst(resourceId);
     }

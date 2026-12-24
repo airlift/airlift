@@ -8,19 +8,15 @@ import io.airlift.bootstrap.LifeCycleManager;
 import io.airlift.http.client.HttpClientConfig;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
 import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.server.HttpFilter;
+import io.airlift.http.server.HttpHandler;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
+import io.airlift.http.server.HttpResponseWrapper;
 import io.airlift.http.server.testing.TestingHttpServer;
 import io.airlift.http.server.testing.TestingHttpServerModule;
 import io.airlift.json.JsonModule;
 import io.airlift.node.testing.TestingNodeModule;
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletOutputStream;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.WriteListener;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpServletResponseWrapper;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NameBinding;
 import jakarta.ws.rs.Path;
@@ -81,7 +77,7 @@ public class TestResponseOutput
                     jaxrsBinder(binder).bind(TestingResource.class);
                     jaxrsBinder(binder).bind(WrappingInterceptor.class);
                     jaxrsBinder(binder).bind(WrappingResponseFilter.class);
-                    newSetBinder(binder, Filter.class).addBinding().toInstance(new RecordingFilter(outputs));
+                    newSetBinder(binder, HttpFilter.class).addBinding().toInstance(new RecordingFilter(outputs));
                 },
                 new TestingNodeModule(),
                 new TestingHttpServerModule(getClass().getName()),
@@ -426,9 +422,8 @@ public class TestResponseOutput
         }
     }
 
-    // counts what reaches the servlet output stream, which is Jetty's
     private static class RecordingFilter
-            implements Filter
+            implements HttpFilter
     {
         private final BlockingQueue<Output> outputs;
 
@@ -438,15 +433,15 @@ public class TestResponseOutput
         }
 
         @Override
-        public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
-                throws IOException, ServletException
+        public void filter(HttpRequest request, HttpResponse response, HttpHandler next)
+                throws IOException
         {
             AtomicInteger flushes = new AtomicInteger();
             try {
-                chain.doFilter(request, new HttpServletResponseWrapper((HttpServletResponse) response)
+                next.handle(request, new HttpResponseWrapper(response)
                 {
                     @Override
-                    public ServletOutputStream getOutputStream()
+                    public OutputStream getOutputStream()
                             throws IOException
                     {
                         return new RecordingOutputStream(super.getOutputStream(), flushes);
@@ -460,12 +455,12 @@ public class TestResponseOutput
     }
 
     private static class RecordingOutputStream
-            extends ServletOutputStream
+            extends OutputStream
     {
-        private final ServletOutputStream delegate;
+        private final OutputStream delegate;
         private final AtomicInteger flushes;
 
-        private RecordingOutputStream(ServletOutputStream delegate, AtomicInteger flushes)
+        private RecordingOutputStream(OutputStream delegate, AtomicInteger flushes)
         {
             this.delegate = delegate;
             this.flushes = flushes;
@@ -498,18 +493,6 @@ public class TestResponseOutput
                 throws IOException
         {
             delegate.close();
-        }
-
-        @Override
-        public boolean isReady()
-        {
-            return delegate.isReady();
-        }
-
-        @Override
-        public void setWriteListener(WriteListener writeListener)
-        {
-            delegate.setWriteListener(writeListener);
         }
     }
 }

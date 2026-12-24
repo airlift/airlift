@@ -17,9 +17,13 @@ import io.airlift.mcp.operations.legacy.sessions.SessionId;
 import io.airlift.mcp.operations.legacy.sessions.StandardSessionController;
 import io.airlift.mcp.storage.MemoryStorageController;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -49,16 +53,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestSentMessages
 {
-    private final Closer closer = Closer.create();
-    private final TestingClient client;
-    private final TestingServer testingServer;
-    private final StandardSessionController sessionController;
+    @Parameter
+    private String serverImplementation;
 
-    public TestSentMessages()
+    private Closer closer;
+    private TestingClient client;
+    private TestingServer testingServer;
+    private StandardSessionController sessionController;
+
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void startServer()
     {
-        testingServer = new TestingServer(ImmutableMap.of(), Optional.empty(), builder -> builder
+        closer = Closer.create();
+        testingServer = new TestingServer(serverImplementation, ImmutableMap.of(), Optional.empty(), builder -> builder
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
                 .withStorage(binding -> binding.to(MemoryStorageController.class).in(SINGLETON))
                 .withLegacyBindings().withSessions(binding -> binding.to(StandardSessionController.class).in(SINGLETON))
@@ -74,11 +85,13 @@ public class TestSentMessages
         sessionController = (StandardSessionController) testingServer.injector().getInstance(Key.get(SessionController.class, ForSessionCaching.class));
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void shutdown()
             throws IOException
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @Test

@@ -6,10 +6,14 @@ import com.google.inject.Scopes;
 import io.airlift.http.server.testing.TestingHttpServer;
 import io.airlift.mcp.operations.legacy.sessions.StandardSessionController;
 import io.airlift.mcp.storage.MemoryStorageController;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -21,8 +25,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestConformance
 {
+    @Parameter
+    private String serverImplementation;
+
     private static final List<String> SCENARIOS = List.of(
             "http-header-validation",
             "server-stateless",
@@ -70,14 +79,16 @@ public class TestConformance
             "prompts-get-embedded-resource",
             "prompts-get-with-image");
 
-    private final Closer closer = Closer.create();
-    private final ConformanceTestRunner conformanceTestRunner;
+    private Closer closer;
+    private ConformanceTestRunner conformanceTestRunner;
 
-    public TestConformance()
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void startServer()
     {
+        closer = Closer.create();
         Map<String, String> properties = ImmutableMap.of("mcp.resource-subscription.cache-period", "1ms");
 
-        TestingServer testingServer = closer.register(new TestingServer(properties, Optional.empty(), builder -> builder
+        TestingServer testingServer = closer.register(new TestingServer(serverImplementation, properties, Optional.empty(), builder -> builder
                 .withStrictValidation()
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.toInstance(_ -> authenticated(new TestingIdentity("Mr. Tester"))))
                 .withStorage(binding -> binding.to(MemoryStorageController.class).in(SINGLETON))
@@ -94,11 +105,13 @@ public class TestConformance
         conformanceTestRunner = new ConformanceTestRunner(mcpUri);
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void tearDown()
             throws Exception
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @ParameterizedTest

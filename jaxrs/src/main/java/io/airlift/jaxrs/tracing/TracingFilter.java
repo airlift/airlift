@@ -7,8 +7,7 @@ import io.opentelemetry.semconv.HttpAttributes;
 import jakarta.annotation.Priority;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.uri.UriTemplate;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.util.List;
 
@@ -19,7 +18,7 @@ import static java.util.Objects.requireNonNull;
 public final class TracingFilter
         implements ContainerRequestFilter
 {
-    // Same as TracingServletFilter.REQUEST_SPAN
+    // Same as TracingHttpFilter.REQUEST_SPAN
     static final String REQUEST_SPAN = "airlift.trace-span";
 
     private final String codeFunctionName;
@@ -34,28 +33,32 @@ public final class TracingFilter
     @Override
     public void filter(ContainerRequestContext requestContext)
     {
-        ContainerRequest request = (ContainerRequest) requestContext.getRequest();
-        if (request == null) {
-            // Request was already recycled
-            return;
-        }
-
         // Update the span with information obtained from JAX-RS.
         if (requestContext.getProperty(REQUEST_SPAN) instanceof Span span && span.isRecording()) {
-            String route = route(request.getUriInfo().getMatchedTemplates());
+            UriInfo uriInfo = requestContext.getUriInfo();
+            String route = extractRoute(uriInfo);
             span.updateName(requestContext.getMethod() + " " + route);
             span.setAttribute(HttpAttributes.HTTP_ROUTE, route);
             span.setAttribute(CodeAttributes.CODE_FUNCTION_NAME, codeFunctionName);
         }
     }
 
+    private static String extractRoute(UriInfo uriInfo)
+    {
+        String matchedTemplate = uriInfo.getMatchedResourceTemplate();
+        if (!isNullOrEmpty(matchedTemplate)) {
+            return route(List.of(matchedTemplate));
+        }
+        return route(uriInfo.getMatchedURIs());
+    }
+
     @VisibleForTesting
-    static String route(List<UriTemplate> matchedTemplates)
+    static String route(List<String> matchedTemplates)
     {
         // matched templates are ordered from most to least recently matched, so the route is built in reverse
         StringBuilder route = new StringBuilder();
-        for (UriTemplate template : matchedTemplates.reversed()) {
-            appendNormalized(route, template.getTemplate());
+        for (String template : matchedTemplates.reversed()) {
+            appendNormalized(route, template);
         }
         return route.toString();
     }

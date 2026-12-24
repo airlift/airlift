@@ -1,8 +1,8 @@
 package io.airlift.mcp;
 
-import jakarta.servlet.http.HttpServletRequest;
+import io.airlift.http.server.HttpRequest;
 
 public interface McpMetadataMapper
 {
-    McpMetadata map(HttpServletRequest request);
+    McpMetadata map(HttpRequest request);
 }

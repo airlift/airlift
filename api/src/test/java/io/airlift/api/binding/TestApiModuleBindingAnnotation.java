@@ -35,10 +35,12 @@ import io.airlift.http.client.HttpStatus;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.HttpServerModule;
 import io.airlift.jaxrs.JaxrsModule;
+import io.airlift.jaxrs.netty.routing.JaxrsRouter;
+import io.airlift.jaxrs.netty.routing.ResourceMethodInvoker;
 import io.airlift.json.JsonModule;
 import io.airlift.node.testing.TestingNodeModule;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -47,10 +49,9 @@ import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.UriBuilder;
-import org.glassfish.jersey.server.ResourceConfig;
-import org.glassfish.jersey.server.model.Resource;
-import org.glassfish.jersey.server.model.ResourceMethod;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -59,7 +60,6 @@ import java.lang.annotation.Annotation;
 import java.lang.annotation.Retention;
 import java.net.URI;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -98,8 +98,8 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(apiMethods(injector.getInstance(ResourceConfig.class))).hasSize(1);
-            assertThat(apiMethods(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(JaxrsRouter.class))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)))).hasSize(1);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
@@ -121,8 +121,8 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(apiMethods(injector.getInstance(ResourceConfig.class))).isEmpty();
-            assertThat(apiMethods(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)))).hasSize(1);
+            assertThat(apiMethods(injector.getInstance(JaxrsRouter.class))).isEmpty();
+            assertThat(apiMethods(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)))).hasSize(1);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
@@ -145,69 +145,64 @@ public class TestApiModuleBindingAnnotation
                 .initialize();
 
         try {
-            assertThat(methodsFor(injector.getInstance(ResourceConfig.class), OpenApiResource.class)).isEmpty();
-            assertThat(methodsFor(injector.getInstance(Key.get(ResourceConfig.class, Internal.class)), OpenApiResource.class)).hasSize(2);
+            assertThat(methodsFor(injector.getInstance(JaxrsRouter.class), OpenApiResource.class)).isEmpty();
+            assertThat(methodsFor(injector.getInstance(Key.get(JaxrsRouter.class, Internal.class)), OpenApiResource.class)).hasSize(2);
         }
         finally {
             injector.getInstance(LifeCycleManager.class).stop();
         }
     }
 
-    @Test
-    public void testTwoAnnotatedHttpServersHaveIndependentApiAndOpenApiResources()
+    @ParameterizedTest
+    @ValueSource(strings = {"jetty", "netty"})
+    public void testTwoAnnotatedHttpServersHaveIndependentApiAndOpenApiResources(String serverImplementation)
             throws Exception
     {
-        assertIndependentApiAndOpenApiResources(ALPHA_API_SERVER, BETA_API_SERVER);
+        assertIndependentApiAndOpenApiResources(serverImplementation, ALPHA_API_SERVER, BETA_API_SERVER);
     }
 
-    @Test
-    public void testDefaultAndAnnotatedHttpServersHaveIndependentApiAndOpenApiResources()
+    @ParameterizedTest
+    @ValueSource(strings = {"jetty", "netty"})
+    public void testDefaultAndAnnotatedHttpServersHaveIndependentApiAndOpenApiResources(String serverImplementation)
             throws Exception
     {
-        assertIndependentApiAndOpenApiResources(DEFAULT_API_SERVER, GAMMA_API_SERVER);
+        assertIndependentApiAndOpenApiResources(serverImplementation, DEFAULT_API_SERVER, GAMMA_API_SERVER);
     }
 
-    @Test
-    public void testTwoAnnotatedHttpServersKeepQualifiedRegistrationsIndependent()
+    @ParameterizedTest
+    @ValueSource(strings = {"jetty", "netty"})
+    public void testTwoAnnotatedHttpServersKeepQualifiedRegistrationsIndependent(String serverImplementation)
             throws Exception
     {
-        assertQualifiedRegistrationsIndependent(ALPHA_ADVANCED_SERVER, BETA_ADVANCED_SERVER);
+        assertQualifiedRegistrationsIndependent(serverImplementation, ALPHA_ADVANCED_SERVER, BETA_ADVANCED_SERVER);
     }
 
-    @Test
-    public void testDefaultAndAnnotatedHttpServersKeepQualifiedRegistrationsIndependent()
+    @ParameterizedTest
+    @ValueSource(strings = {"jetty", "netty"})
+    public void testDefaultAndAnnotatedHttpServersKeepQualifiedRegistrationsIndependent(String serverImplementation)
             throws Exception
     {
-        assertQualifiedRegistrationsIndependent(DEFAULT_ADVANCED_SERVER, GAMMA_ADVANCED_SERVER);
+        assertQualifiedRegistrationsIndependent(serverImplementation, DEFAULT_ADVANCED_SERVER, GAMMA_ADVANCED_SERVER);
     }
 
-    @Test
-    public void testSameApiServiceClassCanBeRegisteredInMultipleAnnotatedServers()
+    @ParameterizedTest
+    @ValueSource(strings = {"jetty", "netty"})
+    public void testSameApiServiceClassCanBeRegisteredInMultipleAnnotatedServers(String serverImplementation)
             throws Exception
     {
-        assertSharedServiceServers(ALPHA_SHARED_SERVER, BETA_SHARED_SERVER);
+        assertSharedServiceServers(serverImplementation, ALPHA_SHARED_SERVER, BETA_SHARED_SERVER);
     }
 
-    private static List<ResourceMethod> apiMethods(ResourceConfig resourceConfig)
+    private static List<ResourceMethodInvoker> apiMethods(JaxrsRouter router)
     {
-        return methodsFor(resourceConfig, DummyService.class);
+        return methodsFor(router, DummyService.class);
     }
 
-    private static List<ResourceMethod> methodsFor(ResourceConfig resourceConfig, Class<?> handlerClass)
+    private static List<ResourceMethodInvoker> methodsFor(JaxrsRouter router, Class<?> handlerClass)
     {
-        return allMethods(resourceConfig.getResources()).stream()
-                .filter(method -> method.getInvocable().getHandler().getHandlerClass().equals(handlerClass))
+        return router.getRegisteredInvokers().stream()
+                .filter(invoker -> invoker.getResourceInstance().getClass().equals(handlerClass))
                 .collect(toImmutableList());
-    }
-
-    private static List<ResourceMethod> allMethods(Iterable<Resource> resources)
-    {
-        List<ResourceMethod> methods = new ArrayList<>();
-        for (Resource resource : resources) {
-            methods.addAll(resource.getAllMethods());
-            methods.addAll(allMethods(resource.getChildResources()));
-        }
-        return methods;
     }
 
     private static OpenApiMetadata openApiMetadata(String basePath)
@@ -238,12 +233,12 @@ public class TestApiModuleBindingAnnotation
         return (_, requestValue) -> Optional.of(new SharedLookupId(prefix + requestValue));
     }
 
-    private static ServerContext createServerContext(ApiServer... servers)
+    private static ServerContext createServerContext(String serverImplementation, ApiServer... servers)
     {
         ImmutableMap.Builder<String, String> properties = ImmutableMap.builder();
         ImmutableList.Builder<Module> serverModules = ImmutableList.builder();
         for (ApiServer server : servers) {
-            server.serverBinding().addProperties(properties);
+            server.serverBinding().addProperties(properties, serverImplementation);
             server.serverBinding().addServerModules(serverModules);
             serverModules.add(server.apiModule());
         }
@@ -264,10 +259,10 @@ public class TestApiModuleBindingAnnotation
         return new ServerContext(injector, counters);
     }
 
-    private static void assertIndependentApiAndOpenApiResources(SimpleApiServer first, SimpleApiServer second)
+    private static void assertIndependentApiAndOpenApiResources(String serverImplementation, SimpleApiServer first, SimpleApiServer second)
             throws Exception
     {
-        try (ServerContext context = createServerContext(first, second)) {
+        try (ServerContext context = createServerContext(serverImplementation, first, second)) {
             assertSimpleApiServer(context, first, second);
             assertSimpleApiServer(context, second, first);
         }
@@ -283,10 +278,10 @@ public class TestApiModuleBindingAnnotation
         assertNotFound(context, baseUri, other.openApiPath());
     }
 
-    private static void assertQualifiedRegistrationsIndependent(AdvancedApiServer first, AdvancedApiServer second)
+    private static void assertQualifiedRegistrationsIndependent(String serverImplementation, AdvancedApiServer first, AdvancedApiServer second)
             throws Exception
     {
-        try (ServerContext context = createServerContext(first, second)) {
+        try (ServerContext context = createServerContext(serverImplementation, first, second)) {
             assertAdvancedServer(context, first, second);
             assertAdvancedServer(context, second, first);
 
@@ -295,10 +290,10 @@ public class TestApiModuleBindingAnnotation
         }
     }
 
-    private static void assertSharedServiceServers(SharedServiceServer first, SharedServiceServer second)
+    private static void assertSharedServiceServers(String serverImplementation, SharedServiceServer first, SharedServiceServer second)
             throws Exception
     {
-        try (ServerContext context = createServerContext(first, second)) {
+        try (ServerContext context = createServerContext(serverImplementation, first, second)) {
             assertSharedServiceServer(context, first, second);
             assertSharedServiceServer(context, second, first);
         }
@@ -508,8 +503,9 @@ public class TestApiModuleBindingAnnotation
 
     private record ServerBinding(Optional<Class<? extends Annotation>> bindingAnnotation, String serverName, String configPrefix)
     {
-        private void addProperties(ImmutableMap.Builder<String, String> properties)
+        private void addProperties(ImmutableMap.Builder<String, String> properties, String serverImplementation)
         {
+            properties.put(propertyPrefix() + "http-server.implementation", serverImplementation);
             properties.put(propertyPrefix() + "http-server.http.port", "0");
             properties.put(propertyPrefix() + "http-server.log.enabled", "false");
         }
@@ -653,7 +649,7 @@ public class TestApiModuleBindingAnnotation
     {
         private final Map<String, AtomicInteger> counters;
         private final Injector injector;
-        private final JettyHttpClient client = new JettyHttpClient("api-binding-test", new HttpClientConfig());
+        private final NettyHttpClient client = new NettyHttpClient("api-binding-test", new HttpClientConfig());
 
         private ServerContext(Injector injector, Map<String, AtomicInteger> counters)
         {

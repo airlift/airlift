@@ -1,8 +1,8 @@
 package io.airlift.mcp;
 
-import jakarta.servlet.http.HttpServletRequest;
+import io.airlift.http.server.HttpRequest;
 
 public interface McpIdentitySupplier<T>
 {
-    T get(HttpServletRequest request);
+    T get(HttpRequest request);
 }

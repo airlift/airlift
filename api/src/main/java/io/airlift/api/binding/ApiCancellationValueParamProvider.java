@@ -1,38 +1,49 @@
 package io.airlift.api.binding;
 
 import io.airlift.api.ApiCancellation;
-import org.glassfish.jersey.model.Parameter.Source;
-import org.glassfish.jersey.server.ContainerRequest;
-import org.glassfish.jersey.server.model.Parameter;
-import org.glassfish.jersey.server.spi.internal.ValueParamProvider;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.jaxrs.CustomParameterProvider;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
 
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Parameter;
+import java.lang.reflect.Type;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Function;
 
 /**
  * Injects @Context ApiCancellation from the request cancellation attribute.
  */
 class ApiCancellationValueParamProvider
-        implements ValueParamProvider
+        implements CustomParameterProvider
 {
-    static final String REQUEST_CANCELLATION_ATTRIBUTE = "io.airlift.request-cancellation";
+    static final String REQUEST_CANCELLATION_ATTRIBUTE = HttpRequest.REQUEST_CANCELLATION_ATTRIBUTE;
 
     @Override
-    public Function<ContainerRequest, ?> getValueProvider(Parameter parameter)
+    public boolean supports(Class<?> rawType, Type genericType, Annotation[] annotations)
     {
-        if ((parameter.getSource() == Source.CONTEXT) && ApiCancellation.class.equals(parameter.getRawType())) {
-            return ApiCancellationValueParamProvider::getOrCreate;
+        if (!ApiCancellation.class.equals(rawType)) {
+            return false;
         }
-        return null;
+        for (Annotation annotation : annotations) {
+            if (annotation instanceof Context) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
-    public PriorityType getPriority()
+    public Optional<CustomParameterExtractor> resolve(Parameter parameter)
     {
-        return Priority.HIGH;
+        if (parameter.isAnnotationPresent(Context.class) && ApiCancellation.class.equals(parameter.getType())) {
+            return Optional.of(ApiCancellationValueParamProvider::getOrCreate);
+        }
+        return Optional.empty();
     }
 
-    private static ApiCancellation getOrCreate(ContainerRequest request)
+    private static ApiCancellation getOrCreate(ContainerRequestContext request)
     {
         Object value = request.getProperty(REQUEST_CANCELLATION_ATTRIBUTE);
         if (value == null) {

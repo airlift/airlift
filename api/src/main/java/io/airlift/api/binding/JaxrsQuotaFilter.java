@@ -13,7 +13,6 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.Request;
-import org.glassfish.jersey.server.ContainerRequest;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -114,11 +113,11 @@ public class JaxrsQuotaFilter
     @SuppressWarnings("unchecked")
     private static Optional<Quota> activeQuota(Request request)
     {
-        return (Optional<Quota>) requireNonNullElse(((ContainerRequest) request).getProperty(JaxrsQuotaFilter.class.getName()), Optional.empty());
+        return (Optional<Quota>) requireNonNullElse(((ContainerRequestContext) request).getProperty(JaxrsQuotaFilter.class.getName()), Optional.empty());
     }
 
     private static void setActiveQuota(Request request, Optional<Quota> quota)
     {
-        ((ContainerRequest) request).setProperty(JaxrsQuotaFilter.class.getName(), quota);
+        ((ContainerRequestContext) request).setProperty(JaxrsQuotaFilter.class.getName(), quota);
     }
 }

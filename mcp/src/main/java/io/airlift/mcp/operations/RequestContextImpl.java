@@ -1,5 +1,6 @@
 package io.airlift.mcp.operations;
 
+import io.airlift.http.server.HttpRequest;
 import io.airlift.mcp.McpIdentity.Authenticated;
 import io.airlift.mcp.McpRequestContext;
 import io.airlift.mcp.messages.MessageWriter;
@@ -8,7 +9,6 @@ import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.LoggingLevel;
 import io.airlift.mcp.model.LoggingMessageNotification;
 import io.airlift.mcp.model.ProgressNotification;
-import jakarta.servlet.http.HttpServletRequest;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -28,14 +28,14 @@ import static java.util.Objects.requireNonNullElse;
 class RequestContextImpl
         implements McpRequestContext
 {
-    private final HttpServletRequest request;
+    private final HttpRequest request;
     private final RequestMetadata requestMetadata;
     private final JsonMapper jsonMapper;
     private final MessageWriter messageWriter;
     private final Authenticated<?> identity;
 
     RequestContextImpl(
-            HttpServletRequest request,
+            HttpRequest request,
             RequestMetadata requestMetadata,
             JsonMapper jsonMapper,
             MessageWriter messageWriter,
@@ -49,7 +49,7 @@ class RequestContextImpl
     }
 
     @Override
-    public HttpServletRequest request()
+    public HttpRequest request()
     {
         return request;
     }

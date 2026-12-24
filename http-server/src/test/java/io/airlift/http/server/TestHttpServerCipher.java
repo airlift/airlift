@@ -14,46 +14,53 @@
 package io.airlift.http.server;
 
 import com.google.common.collect.ImmutableSet;
+import io.airlift.http.client.HttpClientConfig;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.server.HttpServer.ClientCertificate;
 import io.airlift.log.Level;
 import io.airlift.log.Logging;
 import io.airlift.node.NodeInfo;
-import jakarta.servlet.http.HttpServlet;
-import org.eclipse.jetty.client.HttpClient;
-import org.eclipse.jetty.client.transport.HttpClientTransportDynamic;
-import org.eclipse.jetty.io.ClientConnector;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.weakref.jmx.testing.TestingMBeanServer;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Optional;
-import java.util.concurrent.ExecutionException;
 
 import static com.google.common.io.MoreFiles.deleteRecursively;
 import static com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE;
 import static com.google.common.io.Resources.getResource;
+import static io.airlift.http.client.Request.Builder.prepareGet;
+import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static java.nio.file.Files.createTempDirectory;
-import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestHttpServerCipher
 {
     static {
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
+
+    @Parameter
+    private String serverImplementation;
 
     private static final String KEY_STORE_PATH = constructKeyStorePath();
     private static final String KEY_STORE_PASSWORD = "airlift";
@@ -102,14 +109,15 @@ public class TestHttpServerCipher
             server.start();
             URI httpsUri = httpServerInfo.getHttpsUri();
 
-            HttpClient httpClient = createClientIncludeCiphers(CIPHER_1);
-            httpClient.GET(httpsUri);
-
-            httpClient = createClientIncludeCiphers(CIPHER_2);
-            httpClient.GET(httpsUri);
-
-            httpClient = createClientIncludeCiphers(CIPHER_3);
-            httpClient.GET(httpsUri);
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_1)) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
+            }
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_2)) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
+            }
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_3)) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
+            }
         }
         finally {
             server.stop();
@@ -131,21 +139,15 @@ public class TestHttpServerCipher
             server.start();
             URI httpsUri = httpServerInfo.getHttpsUri();
 
-            // should succeed because only one of the two allowed certificate is excluded
-            HttpClient httpClient = createClientIncludeCiphers(CIPHER_1);
-            httpClient.GET(httpsUri);
-
-            // should succeed because only one of the two allowed certificate is excluded
-            httpClient = createClientIncludeCiphers(CIPHER_2);
-            httpClient.GET(httpsUri);
-
-            httpClient = createClientIncludeCiphers(CIPHER_3);
-            try {
-                httpClient.GET(httpsUri);
-                fail("SSL handshake should fail because client included only ciphers the server didn't include");
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_1)) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
             }
-            catch (ExecutionException e) {
-                // expected
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_2)) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
+            }
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_3)) {
+                assertThatThrownBy(() -> httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()))
+                        .isInstanceOf(UncheckedIOException.class);
             }
         }
         finally {
@@ -168,17 +170,12 @@ public class TestHttpServerCipher
             server.start();
             URI httpsUri = httpServerInfo.getHttpsUri();
 
-            // should succeed because all ciphers accepted
-            HttpClient httpClient = createClientIncludeCiphers();
-            httpClient.GET(httpsUri);
-
-            httpClient = createClientIncludeCiphers(CIPHER_1, CIPHER_2);
-            try {
-                httpClient.GET(httpsUri);
-                fail("SSL handshake should fail because client included only ciphers the server excluded");
+            try (NettyHttpClient httpClient = createClientIncludeCiphers()) {
+                assertThat(httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()).getStatusCode()).isEqualTo(200);
             }
-            catch (ExecutionException e) {
-                // expected
+            try (NettyHttpClient httpClient = createClientIncludeCiphers(CIPHER_1, CIPHER_2)) {
+                assertThatThrownBy(() -> httpClient.execute(prepareGet().setUri(httpsUri).build(), createStatusResponseHandler()))
+                        .isInstanceOf(UncheckedIOException.class);
             }
         }
         finally {
@@ -189,6 +186,7 @@ public class TestHttpServerCipher
     private HttpServerConfig createHttpServerConfig()
     {
         return new HttpServerConfig()
+                .setImplementation(serverImplementation)
                 .setHttpEnabled(false)
                 .setHttpsEnabled(true)
                 .setLogPath(new File(tempDir, "http-request.log").getAbsolutePath());
@@ -202,28 +200,26 @@ public class TestHttpServerCipher
                 .setKeystorePassword(KEY_STORE_PASSWORD);
     }
 
-    private static HttpClient createClientIncludeCiphers(String... includedCipherSuites)
-            throws Exception
+    private static NettyHttpClient createClientIncludeCiphers(String... includedCipherSuites)
     {
-        SslContextFactory.Client sslContextFactory = new SslContextFactory.Client(true);
-        sslContextFactory.setIncludeCipherSuites(includedCipherSuites);
-        sslContextFactory.setKeyStorePath(KEY_STORE_PATH);
-        sslContextFactory.setKeyStorePassword(KEY_STORE_PASSWORD);
-
-        ClientConnector connector = new ClientConnector();
-        connector.setSslContextFactory(sslContextFactory);
-
-        HttpClient httpClient = new HttpClient(new HttpClientTransportDynamic(connector));
-        httpClient.start();
-        return httpClient;
+        HttpClientConfig clientConfig = new HttpClientConfig()
+                .setHttp2Enabled(false)
+                .setVerifyHostname(false)
+                .setTrustStorePath(KEY_STORE_PATH)
+                .setTrustStorePassword(KEY_STORE_PASSWORD)
+                .setHttpsExcludedCipherSuites("");
+        if (includedCipherSuites.length > 0) {
+            clientConfig.setHttpsIncludedCipherSuites(String.join(",", includedCipherSuites));
+        }
+        return new NettyHttpClient(clientConfig);
     }
 
     private static HttpServer createServer(NodeInfo nodeInfo, HttpServerInfo httpServerInfo, HttpServerConfig config, HttpsConfig httpsConfig)
     {
-        return createServer(new DummyServlet(), nodeInfo, httpServerInfo, config, httpsConfig);
+        return createServer(new DummyHandler(), nodeInfo, httpServerInfo, config, httpsConfig);
     }
 
-    private static HttpServer createServer(HttpServlet servlet, NodeInfo nodeInfo, HttpServerInfo httpServerInfo, HttpServerConfig config, HttpsConfig httpsConfig)
+    private static HttpServer createServer(HttpHandler handler, NodeInfo nodeInfo, HttpServerInfo httpServerInfo, HttpServerConfig config, HttpsConfig httpsConfig)
     {
         try {
             HttpServer httpServer = new HttpServer(
@@ -233,13 +229,12 @@ public class TestHttpServerCipher
                     config,
                     Optional.empty(),
                     Optional.of(httpsConfig),
-                    servlet,
+                    handler,
                     ImmutableSet.of(new DummyFilter()),
                     ImmutableSet.of(),
                     ServerFeature.defaults(),
                     ClientCertificate.NONE,
-                    Optional.of(new TestingMBeanServer()),
-                    Optional.empty());
+                    Optional.of(new TestingMBeanServer()));
             httpServer.start();
             return httpServer;
         }

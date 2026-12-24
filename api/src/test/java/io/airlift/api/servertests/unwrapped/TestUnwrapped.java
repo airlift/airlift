@@ -9,6 +9,7 @@ import io.airlift.json.JsonCodecFactory;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
 
 import java.net.URI;
 import java.time.Instant;
@@ -28,12 +29,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class TestUnwrapped
         extends ServerTestBase
 {
-    private final JsonCodecFactory jsonCodecFactory;
+    private JsonCodecFactory jsonCodecFactory;
 
     public TestUnwrapped()
     {
         super(UnwrappedService.class);
+    }
 
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void initJsonCodecFactory()
+    {
         jsonCodecFactory = new JsonCodecFactory(jsonMapper);
     }
 
