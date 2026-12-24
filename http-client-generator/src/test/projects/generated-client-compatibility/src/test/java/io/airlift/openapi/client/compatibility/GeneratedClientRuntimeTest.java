@@ -33,7 +33,7 @@ import io.airlift.http.client.ServerSentEvent;
 import io.airlift.http.client.ServerSentEventStream;
 import io.airlift.http.client.StreamingResponse;
 import io.airlift.http.client.UnexpectedResponseException;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.client.testing.TestingHttpClient;
 import io.airlift.http.client.testing.TestingResponse;
 import io.airlift.http.server.HttpServerInfo;
@@ -104,7 +104,7 @@ class GeneratedClientRuntimeTest
     private static final io.airlift.units.Duration NO_DELAY = new io.airlift.units.Duration(0, TimeUnit.MILLISECONDS);
 
     private LifeCycleManager lifeCycleManager;
-    private JettyHttpClient httpClient;
+    private NettyHttpClient httpClient;
     private URI baseUri;
 
     @BeforeAll
@@ -134,7 +134,7 @@ class GeneratedClientRuntimeTest
         baseUri = UriBuilder.fromUri(serverInfo.getHttpUri())
                 .host("localhost")
                 .build();
-        httpClient = new JettyHttpClient("generated-client-compatibility", new HttpClientConfig());
+        httpClient = new NettyHttpClient("generated-client-compatibility", new HttpClientConfig());
     }
 
     @AfterAll

@@ -31,7 +31,7 @@
                 <!-- only the binder is used, not the client -->
                 <exclusion>
                     <groupId>io.airlift</groupId>
-                    <artifactId>http-client</artifactId>
+                    <artifactId>http-client-spi</artifactId>
                 </exclusion>
             </exclusions>
         </dependency>
@@ -80,7 +80,19 @@
 
         <dependency>
             <groupId>io.airlift</groupId>
-            <artifactId>http-client</artifactId>
+            <artifactId>http-client-netty</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>http-client-spi</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>http-server-spi</artifactId>
             <scope>test</scope>
         </dependency>
 

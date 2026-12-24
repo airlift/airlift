@@ -1,6 +1,8 @@
 package io.airlift.mcp.operations;
 
 import com.google.inject.Inject;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.log.Logger;
 import io.airlift.mcp.ErrorHandler;
 import io.airlift.mcp.McpClientException;
@@ -11,9 +13,8 @@ import io.airlift.mcp.model.JsonRpcErrorDetail;
 import io.airlift.mcp.model.JsonRpcMessage;
 import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.JsonRpcResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response.Status;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -29,10 +30,6 @@ import static io.airlift.mcp.model.Constants.RPC_MESSAGE_ATTRIBUTE;
 import static io.airlift.mcp.model.JsonRpcErrorCode.INTERNAL_ERROR;
 import static io.airlift.mcp.model.JsonRpcErrorCode.INVALID_REQUEST;
 import static io.airlift.mcp.model.JsonRpcErrorCode.REQUEST_TIMEOUT;
-import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
-import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
-import static jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND;
-import static jakarta.servlet.http.HttpServletResponse.SC_OK;
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
@@ -51,14 +48,14 @@ public class ErrorHandlerImpl
     }
 
     @Override
-    public void handleException(HttpServletRequest request, HttpServletResponse response, Throwable throwable)
+    public void handleException(HttpRequest request, HttpResponse response, Throwable throwable)
     {
         logException(throwable);
 
         handleException(request, response, throwable, false);
     }
 
-    public void handleException(HttpServletRequest request, HttpServletResponse response, Throwable throwable, boolean isRootCause)
+    public void handleException(HttpRequest request, HttpResponse response, Throwable throwable, boolean isRootCause)
     {
         switch (throwable) {
             case WebApplicationException webApplicationException -> {
@@ -100,7 +97,7 @@ public class ErrorHandlerImpl
         }
     }
 
-    public void writeErrorResponse(HttpServletRequest request, HttpServletResponse response, JsonRpcErrorDetail error, boolean isClientError)
+    public void writeErrorResponse(HttpRequest request, HttpResponse response, JsonRpcErrorDetail error, boolean isClientError)
     {
         JsonRpcMessage requestMessage = (JsonRpcMessage) request.getAttribute(RPC_MESSAGE_ATTRIBUTE);
         Object requestId = switch (requestMessage) {
@@ -133,17 +130,17 @@ public class ErrorHandlerImpl
         }
     }
 
-    public void writeResponseError(HttpServletResponse response, String rpcResponseJson, JsonRpcResponse<?> rpcResponse, boolean isClientError)
+    public void writeResponseError(HttpResponse response, String rpcResponseJson, JsonRpcResponse<?> rpcResponse, boolean isClientError)
     {
         int errorCode = rpcResponse.error().map(JsonRpcErrorDetail::code).orElse(0);
         if (isClientError || (errorCode == JsonRpcErrorCode.RESOURCE_NOT_FOUND.code())) {
-            response.setStatus(SC_OK);
+            response.setStatus(Status.OK.getStatusCode());
         }
         else if (errorCode == JsonRpcErrorCode.METHOD_NOT_FOUND.code()) {
-            response.setStatus(SC_NOT_FOUND);
+            response.setStatus(Status.NOT_FOUND.getStatusCode());
         }
         else {
-            response.setStatus((errorCode < 0) ? SC_BAD_REQUEST : SC_INTERNAL_SERVER_ERROR);
+            response.setStatus((errorCode < 0) ? Status.BAD_REQUEST.getStatusCode() : Status.INTERNAL_SERVER_ERROR.getStatusCode());
         }
 
         response.setContentType(APPLICATION_JSON);

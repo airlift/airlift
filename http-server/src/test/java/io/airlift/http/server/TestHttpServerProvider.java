@@ -18,6 +18,8 @@ package io.airlift.http.server;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.net.HostAndPort;
+import com.google.inject.Guice;
+import com.google.inject.Injector;
 import io.airlift.http.client.HeaderName;
 import io.airlift.http.client.HttpClient;
 import io.airlift.http.client.HttpClient.HttpResponseFuture;
@@ -27,7 +29,7 @@ import io.airlift.http.client.Request;
 import io.airlift.http.client.Request.Builder;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.server.HttpServer.ClientCertificate;
 import io.airlift.log.Level;
 import io.airlift.log.Logging;
@@ -36,16 +38,14 @@ import io.airlift.node.NodeInfo;
 import io.airlift.testing.TempFile;
 import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,10 +53,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.weakref.jmx.testing.TestingMBeanServer;
 
 import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
 import javax.security.auth.x500.X500Principal;
 
 import java.io.EOFException;
@@ -112,15 +114,21 @@ import static java.util.Collections.list;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestHttpServerProvider
 {
     private static final HeaderName X_PROTOCOL_HEADER = HeaderName.of("X-Protocol");
     private static final String AUTOMATIC_HTTPS_SHARED_SECRET = "shared-secret-with-sufficient-entropy-1234";
+
+    @Parameter
+    private String serverImplementation;
 
     private HttpServer server;
     private File tempDir;
@@ -138,7 +146,6 @@ public class TestHttpServerProvider
     {
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
 
     @BeforeEach
@@ -148,6 +155,7 @@ public class TestHttpServerProvider
         tempDir = createTempDirectory(getClass().getSimpleName()).toFile();
         logFile = new File(tempDir, "http-request.log");
         config = new HttpServerConfig()
+                .setImplementation(serverImplementation)
                 .setLogPath(logFile.getAbsolutePath());
         httpConfig = new HttpConfig()
                 .setHttpPort(0);
@@ -232,17 +240,17 @@ public class TestHttpServerProvider
         createServer();
         server.start();
 
-        try (JettyHttpClient httpClient = new JettyHttpClient(new HttpClientConfig().setHttp2Enabled(false))) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(new HttpClientConfig().setHttp2Enabled(false))) {
             StatusResponse response = httpClient.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+            assertThat(response.getStatusCode()).isEqualTo(200);
             assertThat(response.getHeader(X_PROTOCOL_HEADER)).hasValue("HTTP/1.1");
         }
 
-        try (JettyHttpClient httpClient = new JettyHttpClient(new HttpClientConfig().setHttp2Enabled(true))) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(new HttpClientConfig().setHttp2Enabled(true))) {
             StatusResponse response = httpClient.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+            assertThat(response.getStatusCode()).isEqualTo(200);
             assertThat(response.getHeader(X_PROTOCOL_HEADER)).hasValue("HTTP/2.0");
         }
     }
@@ -256,17 +264,12 @@ public class TestHttpServerProvider
         int resets = 50;
         CountDownLatch started = new CountDownLatch(resets + 1);
         CountDownLatch release = new CountDownLatch(1);
-        createAndStartServer(new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-            {
-                started.countDown();
-                awaitUninterruptibly(release);
-            }
+        createServer((_, _) -> {
+            started.countDown();
+            awaitUninterruptibly(release);
         });
 
-        try (JettyHttpClient httpClient = new JettyHttpClient(new HttpClientConfig().setHttp2Enabled(true).setMaxConnectionsPerServer(1))) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(new HttpClientConfig().setHttp2Enabled(true).setMaxConnectionsPerServer(1))) {
             Request request = prepareGet().setUri(httpServerInfo.getHttpUri()).build();
             HttpResponseFuture<StatusResponse> pending = httpClient.executeAsync(request, createStatusResponseHandler());
             List<HttpResponseFuture<StatusResponse>> futures = IntStream.range(0, resets)
@@ -298,18 +301,13 @@ public class TestHttpServerProvider
         serverFeatures = ServerFeature.builder().withVirtualThreads(true).build();
         CountDownLatch started = new CountDownLatch(requests);
         CountDownLatch release = new CountDownLatch(1);
-        createAndStartServer(new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-            {
-                started.countDown();
-                awaitUninterruptibly(release);
-                response.setStatus(HttpServletResponse.SC_OK);
-            }
+        createAndStartServer((_, response) -> {
+            started.countDown();
+            awaitUninterruptibly(release);
+            response.setStatus(200);
         });
 
-        try (JettyHttpClient httpClient = new JettyHttpClient(new HttpClientConfig().setHttp2Enabled(true).setMaxConnectionsPerServer(1))) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(new HttpClientConfig().setHttp2Enabled(true).setMaxConnectionsPerServer(1))) {
             List<HttpResponseFuture<StatusResponse>> futures = IntStream.range(0, requests)
                     .mapToObj(_ -> httpClient.executeAsync(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStatusResponseHandler()))
                     .collect(toImmutableList());
@@ -320,7 +318,7 @@ public class TestHttpServerProvider
                 release.countDown();
             }
             for (HttpResponseFuture<StatusResponse> future : futures) {
-                assertThat(future.get(10, SECONDS).getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+                assertThat(future.get(10, SECONDS).getStatusCode()).isEqualTo(200);
             }
         }
     }
@@ -333,14 +331,9 @@ public class TestHttpServerProvider
         String largeHeaderValue = "x".repeat(32 * 1024);
 
         config.setMaxResponseHeaderSize(maxResponseHeaderSize);
-        createAndStartServer(new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-            {
-                response.setHeader("X-Large", largeHeaderValue);
-                response.setStatus(HttpServletResponse.SC_OK);
-            }
+        createAndStartServer((_, response) -> {
+            response.setHeader("X-Large", largeHeaderValue);
+            response.setStatus(200);
         });
 
         assertMaxResponseHeaderSize(maxResponseHeaderSize, largeHeaderValue, false);
@@ -352,10 +345,10 @@ public class TestHttpServerProvider
         HttpClientConfig clientConfig = new HttpClientConfig()
                 .setHttp2Enabled(http2Enabled)
                 .setMaxResponseHeaderSize(maxResponseHeaderSize);
-        try (JettyHttpClient httpClient = new JettyHttpClient(clientConfig)) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(clientConfig)) {
             StatusResponse response = httpClient.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+            assertThat(response.getStatusCode()).isEqualTo(200);
             assertThat(response.getHeader(HeaderName.of("X-Large"))).hasValue(largeHeaderValue);
         }
     }
@@ -367,14 +360,9 @@ public class TestHttpServerProvider
         String largeHeaderValue = "x".repeat(2 * 1024);
 
         config.setMaxResponseHeaderSize(DataSize.of(1, KILOBYTE));
-        createAndStartServer(new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-            {
-                response.setHeader("X-Large", largeHeaderValue);
-                response.setStatus(HttpServletResponse.SC_OK);
-            }
+        createAndStartServer((_, response) -> {
+            response.setHeader("X-Large", largeHeaderValue);
+            response.setStatus(200);
         });
 
         Request request = prepareGet().setUri(httpServerInfo.getHttpUri()).build();
@@ -388,7 +376,7 @@ public class TestHttpServerProvider
         HttpClientConfig clientConfig = new HttpClientConfig()
                 .setHttp2Enabled(http2Enabled)
                 .setMaxResponseHeaderSize(DataSize.of(64, KILOBYTE));
-        try (JettyHttpClient httpClient = new JettyHttpClient(clientConfig)) {
+        try (NettyHttpClient httpClient = new NettyHttpClient(clientConfig)) {
             if (http2Enabled) {
                 // The server aborts the response when the oversized headers exceed maxResponseHeaderSize.
                 // Over HTTP/2 this surfaces as a stream reset, but the exact terminal cause the client
@@ -401,7 +389,7 @@ public class TestHttpServerProvider
             else {
                 StatusResponse response = httpClient.execute(request, createStatusResponseHandler());
 
-                assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+                assertThat(response.getStatusCode()).isEqualTo(500);
                 assertThat(response.getHeader(HeaderName.of("X-Large"))).isEmpty();
             }
         }
@@ -429,19 +417,19 @@ public class TestHttpServerProvider
                 .setTrustStorePassword("airlift")
                 .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
 
-        try (JettyHttpClient httpClient = createJettyClient(http1ClientConfig)) {
+        try (NettyHttpClient httpClient = createHttpClient(http1ClientConfig)) {
             verifyHttps(httpClient, "localhost");
             verifyHttps(httpClient, "127-0-0-1.ip");
             verifyHttps(httpClient, "x--1.ip");
         }
     }
 
-    private void verifyHttps(JettyHttpClient httpClient, String name)
+    private void verifyHttps(NettyHttpClient httpClient, String name)
     {
         URI uri = URI.create("https://%s:%s".formatted(name, httpServerInfo.getHttpsUri().getPort()));
         StatusResponse response = httpClient.execute(prepareGet().setUri(uri).build(), createStatusResponseHandler());
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+        assertThat(response.getStatusCode()).isEqualTo(200);
         assertThat(response.getHeader(X_PROTOCOL_HEADER)).hasValue("HTTP/1.1");
     }
 
@@ -452,10 +440,10 @@ public class TestHttpServerProvider
         createServer();
         server.start();
 
-        try (JettyHttpClient client = new JettyHttpClient()) {
+        try (NettyHttpClient client = new NettyHttpClient()) {
             StatusResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri().resolve("/filter")).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_PAYMENT_REQUIRED);
+            assertThat(response.getStatusCode()).isEqualTo(402);
         }
     }
 
@@ -464,19 +452,19 @@ public class TestHttpServerProvider
             throws Exception
     {
         config.setProcessForwarded(ACCEPT);
-        ForwardedServlet servlet = new ForwardedServlet();
-        createServer(servlet);
+        ForwardedHandler handler = new ForwardedHandler();
+        createServer(handler);
         server.start();
 
-        assertForward(servlet, Optional.of("unknown"), Optional.empty(), Optional.empty());
-        assertForward(servlet, Optional.of("https"), Optional.empty(), Optional.empty());
+        assertForward(handler, Optional.of("unknown"), Optional.empty(), Optional.empty());
+        assertForward(handler, Optional.of("https"), Optional.empty(), Optional.empty());
 
-        assertForward(servlet, Optional.empty(), Optional.of("example.com:1234"), Optional.empty());
+        assertForward(handler, Optional.empty(), Optional.of("example.com:1234"), Optional.empty());
 
-        assertForward(servlet, Optional.empty(), Optional.empty(), Optional.of("remote.example.com"));
+        assertForward(handler, Optional.empty(), Optional.empty(), Optional.of("remote.example.com"));
 
-        assertForward(servlet, Optional.of("unknown"), Optional.of("example.com:1234"), Optional.of("remote.example.com"));
-        assertForward(servlet, Optional.of("https"), Optional.of("example.com:1234"), Optional.of("remote.example.com"));
+        assertForward(handler, Optional.of("unknown"), Optional.of("example.com:1234"), Optional.of("remote.example.com"));
+        assertForward(handler, Optional.of("https"), Optional.of("example.com:1234"), Optional.of("remote.example.com"));
     }
 
     @Test
@@ -484,12 +472,12 @@ public class TestHttpServerProvider
             throws Exception
     {
         config.setProcessForwarded(REJECT);
-        ForwardedServlet servlet = new ForwardedServlet();
-        createServer(servlet);
+        ForwardedHandler handler = new ForwardedHandler();
+        createServer(handler);
         server.start();
 
         HttpUriBuilder uriBuilder = HttpUriBuilder.uriBuilderFrom(httpServerInfo.getHttpUri()).replacePath("/some/path");
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             Builder builder = prepareGet()
                     .setHeader(X_FORWARDED_PROTO, "https")
                     .setUri(uriBuilder.build());
@@ -506,12 +494,12 @@ public class TestHttpServerProvider
             throws Exception
     {
         config.setProcessForwarded(IGNORE);
-        ForwardedServlet servlet = new ForwardedServlet();
-        createServer(servlet);
+        ForwardedHandler handler = new ForwardedHandler();
+        createServer(handler);
         server.start();
 
         HttpUriBuilder uriBuilder = HttpUriBuilder.uriBuilderFrom(httpServerInfo.getHttpUri()).replacePath("/some/path");
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             Builder builder = prepareGet()
                     .setHeader(X_FORWARDED_PROTO, "https")
                     .setHeader(FORWARDED, "for=10.0.0.1;proto=https")
@@ -520,16 +508,16 @@ public class TestHttpServerProvider
             assertThat(response.getStatusCode()).isEqualTo(200);
         }
 
-        assertThat(servlet.getIsSecure()).isEqualTo(false);
-        assertThat(servlet.getForwardedHeader()).isNull();
+        assertThat(handler.getIsSecure()).isEqualTo(false);
+        assertThat(handler.getForwardedHeader()).isNull();
     }
 
-    private void assertForward(ForwardedServlet servlet, Optional<String> proto, Optional<String> host, Optional<String> remoteHost)
+    private void assertForward(ForwardedHandler handler, Optional<String> proto, Optional<String> host, Optional<String> remoteHost)
     {
-        servlet.reset();
+        handler.reset();
 
         HttpUriBuilder uriBuilder = HttpUriBuilder.uriBuilderFrom(httpServerInfo.getHttpUri()).replacePath("/some/path");
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             Builder builder = prepareGet()
                     .setUri(uriBuilder.build());
             proto.ifPresent(value -> builder.addHeader(X_FORWARDED_PROTO, value));
@@ -542,11 +530,11 @@ public class TestHttpServerProvider
         proto.ifPresent(uriBuilder::scheme);
         host.map(HostAndPort::fromString).ifPresent(uriBuilder::hostAndPort);
         URI forwardedUri = uriBuilder.build();
-        assertThat(servlet.getRequestUrl()).isEqualTo(forwardedUri.toString());
-        assertThat(servlet.getScheme()).isEqualTo(forwardedUri.getScheme());
-        assertThat(servlet.getIsSecure()).isEqualTo((Boolean) forwardedUri.getScheme().equals("https"));
+        assertThat(handler.getRequestUrl()).isEqualTo(forwardedUri.toString());
+        assertThat(handler.getScheme()).isEqualTo(forwardedUri.getScheme());
+        assertThat(handler.getIsSecure()).isEqualTo((Boolean) forwardedUri.getScheme().equals("https"));
 
-        remoteHost.ifPresent(value -> assertThat(servlet.getRemoteAddress()).isEqualTo(value));
+        remoteHost.ifPresent(value -> assertThat(handler.getRemoteAddress()).isEqualTo(value));
     }
 
     @Test
@@ -560,7 +548,7 @@ public class TestHttpServerProvider
                 .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
         clientCertificate = ClientCertificate.REQUIRED;
 
-        createAndStartServer(createCertTestServlet());
+        createAndStartServer(createCertTestHandler());
 
         HttpClientConfig clientConfig = new HttpClientConfig()
                 .setKeyStorePath(getResource("clientcert-java/client.keystore").getPath())
@@ -586,7 +574,7 @@ public class TestHttpServerProvider
                 .setTrustStorePath(getResource("clientcert-pem/ca.crt").getPath());
         clientCertificate = ClientCertificate.REQUIRED;
 
-        createAndStartServer(createCertTestServlet());
+        createAndStartServer(createCertTestHandler());
 
         HttpClientConfig clientConfig = new HttpClientConfig()
                 .setKeyStorePath(getResource("clientcert-pem/client.pem").getPath())
@@ -598,34 +586,28 @@ public class TestHttpServerProvider
 
     private void assertClientCertificateRequest(HttpClientConfig clientConfig, String name)
     {
-        try (JettyHttpClient httpClient = createJettyClient(clientConfig)) {
+        try (NettyHttpClient httpClient = createHttpClient(clientConfig)) {
             URI uri = URI.create("https://%s:%s".formatted(name, httpServerInfo.getHttpsUri().getPort()));
             StringResponse response = httpClient.execute(prepareGet().setUri(uri).build(), createStringResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
+            assertThat(response.getStatusCode()).isEqualTo(200);
             assertThat(response.getBody()).isEqualTo("CN=testing,OU=Client,O=Airlift,L=Palo Alto,ST=CA,C=US");
         }
     }
 
-    private static HttpServlet createCertTestServlet()
+    private static HttpHandler createCertTestHandler()
     {
-        return new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-                    throws IOException
-            {
-                X509Certificate[] certs = (X509Certificate[]) request.getAttribute("jakarta.servlet.request.X509Certificate");
-                if ((certs == null) || (certs.length == 0)) {
-                    throw new RuntimeException("No client certificate");
-                }
-                if (certs.length > 1) {
-                    throw new RuntimeException("Received multiple client certificates");
-                }
-                X509Certificate cert = certs[0];
-                response.getWriter().write(cert.getSubjectX500Principal().getName());
-                response.setStatus(HttpServletResponse.SC_OK);
+        return (request, response) -> {
+            X509Certificate[] certs = request.getClientCertificates();
+            if ((certs == null) || (certs.length == 0)) {
+                throw new RuntimeException("No client certificate");
             }
+            if (certs.length > 1) {
+                throw new RuntimeException("Received multiple client certificates");
+            }
+            X509Certificate cert = certs[0];
+            response.getWriter().write(cert.getSubjectX500Principal().getName());
+            response.setStatus(200);
         };
     }
 
@@ -634,13 +616,13 @@ public class TestHttpServerProvider
             throws Exception
     {
         config.setShowStackTrace(true);
-        createServer(new ErrorServlet());
+        createServer(new ErrorHandler());
         server.start();
 
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(500);
-            assertThat(response.getBody()).contains("test error", "ErrorServlet.java");
+            assertThat(response.getBody()).contains("test error", "ErrorHandler.java");
         }
     }
 
@@ -648,13 +630,13 @@ public class TestHttpServerProvider
     public void testExceptionDetailsHiddenByDefault()
             throws Exception
     {
-        createServer(new ErrorServlet());
+        createServer(new ErrorHandler());
         server.start();
 
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(500);
-            assertThat(response.getBody()).contains("Server Error").doesNotContain("RuntimeException", "test error", "ErrorServlet.java");
+            assertThat(response.getBody()).contains("Server Error").doesNotContain("RuntimeException", "test error", "ErrorHandler.java");
         }
     }
 
@@ -662,19 +644,11 @@ public class TestHttpServerProvider
     public void testSendErrorMessageShownByDefault()
             throws Exception
     {
-        createAndStartServer(new HttpServlet()
-        {
-            @Override
-            protected void doGet(HttpServletRequest request, HttpServletResponse response)
-                    throws IOException
-            {
-                response.sendError(HttpServletResponse.SC_BAD_REQUEST, "message for the client");
-            }
-        });
+        createAndStartServer((_, response) -> response.sendError(400, "message for the client"));
 
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_BAD_REQUEST);
+            assertThat(response.getStatusCode()).isEqualTo(400);
             assertThat(response.getBody()).contains("message for the client");
         }
     }
@@ -685,13 +659,16 @@ public class TestHttpServerProvider
     {
         config.setLogQueueSize(1);
         config.setLogImmediateFlush(true);
+        config.setShowStackTrace(false);
 
-        createServer(new ErrorServlet());
+        createServer(new ErrorHandler());
         server.start();
 
-        try (HttpClient client = new JettyHttpClient()) {
+        int bodyLength;
+        try (HttpClient client = new NettyHttpClient()) {
             StringResponse response = client.execute(prepareGet().setUri(httpServerInfo.getHttpUri()).build(), createStringResponseHandler());
             assertThat(response.getStatusCode()).isEqualTo(500);
+            bodyLength = response.getBody().length();
         }
 
         assertThat(logFile).exists();
@@ -699,7 +676,7 @@ public class TestHttpServerProvider
         assertThat(logFile)
                 .content()
                 .hasLineCount(1)
-                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t339\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
+                .matches(".*\t127.0.0.1\tGET\t/\tnull\tnull\t500\t0\t" + bodyLength + "\t\\d+\tHTTP/1.1\t\\d+\t\\d+\\s+");
     }
 
     @Test
@@ -707,16 +684,16 @@ public class TestHttpServerProvider
     public void testStop()
             throws Exception
     {
-        DummyServlet servlet = new DummyServlet();
-        createAndStartServer(servlet);
+        DummyHandler handler = new DummyHandler();
+        createAndStartServer(handler);
 
-        try (HttpClient client = new JettyHttpClient()) {
+        try (HttpClient client = new NettyHttpClient()) {
             URI uri = URI.create(httpServerInfo.getHttpUri().toASCIIString() + "/?sleep=50000");
             Request request = prepareGet().setUri(uri).build();
             HttpResponseFuture<?> future = client.executeAsync(request, createStatusResponseHandler());
 
-            // wait until the servlet starts processing the request
-            servlet.getSleeping().get(1, SECONDS);
+            // wait until the handler starts processing the request
+            handler.getSleeping().get(1, SECONDS);
 
             // stop server while the request is still active
             server.stop();
@@ -800,13 +777,15 @@ public class TestHttpServerProvider
     public void testInjectedSslContextDaysUntilCertificateExpiration()
             throws Exception
     {
-        config.setHttpEnabled(false)
+        assumeTrue("netty".equals(serverImplementation));
+        config.setImplementation("netty")
+                .setHttpEnabled(false)
                 .setHttpsEnabled(true);
         httpServerInfo = createHttpServerInfo();
 
-        SslContextFactory.Server sslContextFactory = new SslContextFactory.Server();
-        sslContextFactory.setSslContext(createSslContextFromTestKeystore());
-        createServer(new DummyServlet(), Optional.of(sslContextFactory));
+        SslContext sslContext = createNettySslContextFromTestKeystore();
+        Injector injector = Guice.createInjector(binder -> binder.bind(SslContext.class).toInstance(sslContext));
+        createServer(new DummyHandler(), Optional.of(injector));
 
         assertThat(server.getDaysUntilCertificateExpiration()).isNull();
     }
@@ -868,7 +847,7 @@ public class TestHttpServerProvider
                     .setAutomaticHttpsSharedSecret(AUTOMATIC_HTTPS_SHARED_SECRET);
             clientCertificate = ClientCertificate.REQUIRED;
 
-            createAndStartServer(createCertTestServlet());
+            createAndStartServer(createCertTestHandler());
 
             HttpClientConfig clientConfig = new HttpClientConfig()
                     .setKeyStorePath(getResource("clientcert-java/client.keystore").getPath())
@@ -905,36 +884,36 @@ public class TestHttpServerProvider
         }
     }
 
-    private JettyHttpClient createJettyClient(HttpClientConfig config)
+    private NettyHttpClient createHttpClient(HttpClientConfig config)
     {
-        return new JettyHttpClient("test", config, ImmutableList.of(), Optional.of(nodeInfo.getEnvironment()), Optional.empty());
+        return new NettyHttpClient("test", config, ImmutableList.of(), Optional.of(nodeInfo.getEnvironment()), Optional.empty());
     }
 
     private void createAndStartServer()
             throws Exception
     {
-        createAndStartServer(new DummyServlet());
+        createAndStartServer(new DummyHandler());
     }
 
-    private void createAndStartServer(HttpServlet servlet)
+    private void createAndStartServer(HttpHandler handler)
             throws Exception
     {
         httpServerInfo = createHttpServerInfo();
-        createServer(servlet);
+        createServer(handler);
         server.start();
     }
 
     private void createServer()
     {
-        createServer(new DummyServlet());
+        createServer(new DummyHandler());
     }
 
-    private void createServer(HttpServlet servlet)
+    private void createServer(HttpHandler handler)
     {
-        createServer(servlet, Optional.empty());
+        createServer(handler, Optional.empty());
     }
 
-    private void createServer(HttpServlet servlet, Optional<SslContextFactory.Server> sslContextFactoryOverride)
+    private void createServer(HttpHandler handler, Optional<Injector> injector)
     {
         try {
             server = new HttpServer(
@@ -944,13 +923,15 @@ public class TestHttpServerProvider
                     config,
                     optionalHttpConfig(),
                     optionalHttpsConfig(),
-                    servlet,
+                    Optional.of(handler),
                     ImmutableSet.of(new DummyFilter()),
                     ImmutableSet.of(),
                     serverFeatures,
                     clientCertificate,
                     Optional.of(new TestingMBeanServer()),
-                    sslContextFactoryOverride);
+                    Optional.empty(),
+                    injector,
+                    Optional.empty());
             server.start();
         }
         catch (Exception e) {
@@ -974,7 +955,7 @@ public class TestHttpServerProvider
         return config.isHttpsEnabled() ? Optional.of(this.httpsConfig) : Optional.empty();
     }
 
-    private static SSLContext createSslContextFromTestKeystore()
+    private static SslContext createNettySslContextFromTestKeystore()
             throws Exception
     {
         KeyStore keyStore = KeyStore.getInstance("JKS");
@@ -985,9 +966,7 @@ public class TestHttpServerProvider
 
         KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         keyManagerFactory.init(keyStore, password);
-        SSLContext sslContext = SSLContext.getInstance("TLS");
-        sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
-        return sslContext;
+        return SslContextBuilder.forServer(keyManagerFactory).build();
     }
 
     private static void appendCertificate(File keyStoreFile, String alias)

@@ -60,11 +60,13 @@ import io.modelcontextprotocol.spec.McpTransportException;
 import org.assertj.core.api.AbstractCollectionAssert;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.assertj.core.api.ObjectAssert;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -110,8 +112,6 @@ import static io.modelcontextprotocol.spec.McpSchema.ErrorCodes.INVALID_PARAMS;
 import static io.modelcontextprotocol.spec.McpSchema.LoggingLevel.ALERT;
 import static io.modelcontextprotocol.spec.McpSchema.LoggingLevel.DEBUG;
 import static io.modelcontextprotocol.spec.McpSchema.LoggingLevel.EMERGENCY;
-import static jakarta.servlet.http.HttpServletResponse.SC_METHOD_NOT_ALLOWED;
-import static jakarta.servlet.http.HttpServletResponse.SC_UNAUTHORIZED;
 import static java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -127,14 +127,18 @@ public abstract class TestMcp
 {
     private static final Logger log = Logger.get(TestMcp.class);
 
-    private final Closer closer = Closer.create();
-    private final TestingClient client1;
-    private final TestingClient client2;
-    private final String baseUri;
-    private final HttpClient httpClient;
-    private final JsonMapper jsonMapper;
-    private final TestingServer testingServer;
-    private final Optional<StandardSessionController> sessionController;
+    @Parameter
+    protected String serverImplementation;
+
+    private final Mode mode;
+    private Closer closer;
+    private TestingClient client1;
+    private TestingClient client2;
+    private String baseUri;
+    private HttpClient httpClient;
+    private JsonMapper jsonMapper;
+    private TestingServer testingServer;
+    private Optional<StandardSessionController> sessionController;
 
     public enum Mode
     {
@@ -143,9 +147,16 @@ public abstract class TestMcp
         SESSIONLESS,
     }
 
-    @SuppressWarnings("SwitchStatementWithTooFewBranches")
     protected TestMcp(Mode mode)
     {
+        this.mode = mode;
+    }
+
+    @SuppressWarnings("SwitchStatementWithTooFewBranches")
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void startServer()
+    {
+        closer = Closer.create();
         Module module = binder -> {
             switch (mode) {
                 case STANDARD_DATABASE_SESSIONS -> binder.bind(TestingDatabaseServer.class).in(SINGLETON);
@@ -173,7 +184,7 @@ public abstract class TestMcp
             return builder.build();
         };
 
-        testingServer = new TestingServer(properties, Optional.of(module), mcpModuleBuilder);
+        testingServer = new TestingServer(serverImplementation, properties, Optional.of(module), mcpModuleBuilder);
         closer.register(testingServer);
 
         baseUri = testingServer.injector().getInstance(TestingHttpServer.class).getBaseUrl().toString();
@@ -189,11 +200,13 @@ public abstract class TestMcp
                 : Optional.of((StandardSessionController) testingServer.injector().getInstance(Key.get(SessionController.class, ForSessionCaching.class)));
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void shutdown()
             throws IOException
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @AfterEach
@@ -466,7 +479,7 @@ public abstract class TestMcp
                 .build();
 
         var response = httpClient.execute(request, createFullJsonResponseHandler(jsonCodecFactory.jsonCodec(new TypeToken<>() {})));
-        assertThat(response.getStatusCode()).isEqualTo(SC_UNAUTHORIZED);
+        assertThat(response.getStatusCode()).isEqualTo(401);
 
         request = prepareGet()
                 .setUri(uri)
@@ -475,7 +488,7 @@ public abstract class TestMcp
                 .build();
 
         response = httpClient.execute(request, createFullJsonResponseHandler(jsonCodecFactory.jsonCodec(new TypeToken<>() {})));
-        assertThat(response.getStatusCode()).isEqualTo(SC_METHOD_NOT_ALLOWED);
+        assertThat(response.getStatusCode()).isEqualTo(405);
     }
 
     @Test

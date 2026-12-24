@@ -11,6 +11,7 @@ import io.airlift.json.JsonCodecFactory;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriBuilder;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
 
 import java.net.URI;
 import java.time.Instant;
@@ -46,13 +47,17 @@ public class TestApiMethods
     private static final JsonCodec<NewerThing> NEWER_THING_JSON_CODEC = jsonCodec(NewerThing.class);
     private static final JsonCodec<Name> NAME_JSON_CODEC = jsonCodec(Name.class);
 
-    private final JsonCodec<PolyResource> polyResourceJsonCodec;
-    private final JsonCodec<PolyResourceResult> polyResourceResultJsonCodec;
+    private JsonCodec<PolyResource> polyResourceJsonCodec;
+    private JsonCodec<PolyResourceResult> polyResourceResultJsonCodec;
 
     public TestApiMethods()
     {
         super(StandardService.class, builder -> builder.addIdLookupBinding(LookupId.class, binding -> binding.to(LookupHandler.class)));
+    }
 
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void initCodecs()
+    {
         // we need to use the injected object mapper which has all the Poly resource modules
         JsonCodecFactory jsonCodecFactory = new JsonCodecFactory(jsonMapper);
         polyResourceJsonCodec = jsonCodecFactory.jsonCodec(PolyResource.class);
@@ -291,7 +296,15 @@ public class TestApiMethods
     public void testMissingIdBinding()
     {
         // StandardService, by default, does not bind LookupHandler
-        assertThatThrownBy(() -> new ServerTestBase(StandardService.class) {}).isInstanceOf(ApplicationConfigurationException.class);
+        var bad = new ServerTestBase(StandardService.class)
+        {
+            void startWith(String implementation)
+            {
+                startServer(implementation);
+            }
+        };
+        assertThatThrownBy(() -> bad.startWith(serverImplementation))
+                .isInstanceOf(ApplicationConfigurationException.class);
     }
 
     @Test

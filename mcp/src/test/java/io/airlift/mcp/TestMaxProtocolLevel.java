@@ -15,6 +15,9 @@ import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.ListRequest;
 import io.airlift.mcp.model.Protocol;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -38,8 +41,13 @@ import static io.airlift.mcp.model.Protocol.PROTOCOL_MCP_2025_11_25;
 import static io.airlift.mcp.model.Protocol.PROTOCOL_MCP_2026_07_28;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMaxProtocolLevel
 {
+    @Parameter
+    private String serverImplementation;
+
     @Test
     public void testRequestedProtocolAboveMaxIsCapped()
     {
@@ -97,7 +105,7 @@ public class TestMaxProtocolLevel
         return ((Map<?, ?>) tools.getFirst()).containsKey("icons");
     }
 
-    private static String negotiate(Optional<Protocol> maxProtocolLevel, String requestedProtocolVersion)
+    private String negotiate(Optional<Protocol> maxProtocolLevel, String requestedProtocolVersion)
     {
         try (TestingServer testingServer = server(maxProtocolLevel)) {
             InitializeRequest initializeRequest = new InitializeRequest(requestedProtocolVersion, ClientCapabilities.EMPTY, new Implementation("test", "1"));
@@ -105,7 +113,7 @@ public class TestMaxProtocolLevel
         }
     }
 
-    private static TestingServer server(Optional<Protocol> maxProtocolLevel)
+    private TestingServer server(Optional<Protocol> maxProtocolLevel)
     {
         Function<McpModule.Builder, Module> mcpModuleBuilder = builder -> {
             builder.withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
@@ -115,7 +123,7 @@ public class TestMaxProtocolLevel
             return builder.build();
         };
 
-        return new TestingServer(ImmutableMap.of(), Optional.empty(), mcpModuleBuilder);
+        return new TestingServer(serverImplementation, ImmutableMap.of(), Optional.empty(), mcpModuleBuilder);
     }
 
     private static Map<String, Object> call(TestingServer testingServer, String method, Object params)

@@ -21,10 +21,13 @@ import io.airlift.mcp.model.ReadResourceResult;
 import io.airlift.mcp.model.Resource;
 import io.airlift.mcp.model.ResourceContents;
 import io.airlift.mcp.model.ResourceTemplate;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -65,8 +68,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpSkills
 {
+    @Parameter
+    private String serverImplementation;
+
     private static final String SKILL_URI = "skill://a/b/c/my-test-skill/SKILL.md";
     private static final String GUIDE_URI = "skill://a/b/c/my-test-skill/references/GUIDE.md";
     private static final String DYNAMIC_SKILL_URI = "skill://my-dynamic-skill/SKILL.md";
@@ -77,10 +85,10 @@ public class TestMcpSkills
     private JsonCodecFactory jsonCodecFactory;
     private URI uri;
 
-    @BeforeAll
+    @BeforeParameterizedClassInvocation(injectArguments = false)
     public void setup()
     {
-        testingServer = new TestingServer(ImmutableMap.of(), Optional.empty(), builder -> builder
+        testingServer = new TestingServer(serverImplementation, ImmutableMap.of(), Optional.empty(), builder -> builder
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
                 .addIcon("google", binding -> binding.toInstance(new Icon("https://example.com/favicon.ico")))
                 .withAllInClass(TestingEndpoints.class)
@@ -90,10 +98,12 @@ public class TestMcpSkills
         uri = testingServer.injector().getInstance(HttpServerInfo.class).getHttpUri().resolve("/mcp");
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void shutdown()
     {
-        testingServer.close();
+        if (testingServer != null) {
+            testingServer.close();
+        }
     }
 
     @Test

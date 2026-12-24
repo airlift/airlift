@@ -1,6 +1,7 @@
 package io.airlift.mcp.operations;
 
 import com.google.common.collect.ImmutableMap;
+import io.airlift.http.server.HttpRequest;
 import io.airlift.mcp.McpException;
 import io.airlift.mcp.model.Implementation;
 import io.airlift.mcp.model.InitializeRequest.ClientCapabilities;
@@ -8,7 +9,6 @@ import io.airlift.mcp.model.JsonRpcErrorCode;
 import io.airlift.mcp.model.LoggingLevel;
 import io.airlift.mcp.model.Meta;
 import io.airlift.mcp.model.Protocol;
-import jakarta.servlet.http.HttpServletRequest;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
@@ -54,7 +54,7 @@ public record RequestMetadata(
         requireNonNull(mcpName, "mcpName is null");
     }
 
-    public static RequestMetadata fromRequest(JsonMapper jsonMapper, HttpServletRequest request, Meta<?> metadata, String mcpMethod, ValidationMode validationMode)
+    public static RequestMetadata fromRequest(JsonMapper jsonMapper, HttpRequest request, Meta<?> metadata, String mcpMethod, ValidationMode validationMode)
     {
         boolean isStrict = validationMode == ValidationMode.STRICT;
 
@@ -92,13 +92,13 @@ public record RequestMetadata(
     }
 
     @SuppressWarnings("SameParameterValue")
-    private static String required(HttpServletRequest request, String name, JsonRpcErrorCode errorCode)
+    private static String required(HttpRequest request, String name, JsonRpcErrorCode errorCode)
     {
         return optional(request, name)
                 .orElseThrow(() -> exception(errorCode, "Missing required header: " + name));
     }
 
-    private static Optional<String> optional(HttpServletRequest request, String name)
+    private static Optional<String> optional(HttpRequest request, String name)
     {
         return Optional.ofNullable(request.getHeader(name));
     }

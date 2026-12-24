@@ -4,6 +4,7 @@ import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.inject.Inject;
+import io.airlift.http.server.HttpRequest;
 import io.airlift.mcp.handler.PromptEntry;
 import io.airlift.mcp.handler.ResourceEntry;
 import io.airlift.mcp.handler.ToolEntry;
@@ -27,7 +28,6 @@ import io.airlift.mcp.model.ResourceTemplateValues;
 import io.airlift.mcp.model.Role;
 import io.airlift.mcp.model.StructuredContentResult;
 import io.airlift.mcp.model.Tool;
-import jakarta.servlet.http.HttpServletRequest;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -85,7 +85,7 @@ public class TestingEndpoints
             @McpMeta(name = "hey", jsonValue = "{\"x\": 20.20}"),
             @McpMeta(name = "you", jsonValue = "12.34"), @McpMeta(name = "there", value = "a"), @McpMeta(name = "buddy", value = {"a", "b", "c"}),
     })
-    public int add(HttpServletRequest request, TestingIdentity testingIdentity, int a, int b)
+    public int add(HttpRequest request, TestingIdentity testingIdentity, int a, int b)
     {
         // opportunistic test. Not related to the "add" tool, but we can test testingIdentitySupplier here
         assertThat(testingIdentity).isEqualTo(testingIdentitySupplier.get(request));

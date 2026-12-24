@@ -1,9 +1,9 @@
 package io.airlift.mcp;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 
 public interface ErrorHandler
 {
-    void handleException(HttpServletRequest request, HttpServletResponse response, Throwable throwable);
+    void handleException(HttpRequest request, HttpResponse response, Throwable throwable);
 }

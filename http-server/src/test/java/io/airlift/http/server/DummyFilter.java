@@ -15,38 +15,19 @@
  */
 package io.airlift.http.server;
 
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-
 import java.io.IOException;
 
 class DummyFilter
-        implements Filter
+        implements HttpFilter
 {
     @Override
-    public void init(FilterConfig filterConfig) {}
-
-    @Override
-    public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse, FilterChain chain)
-            throws IOException, ServletException
+    public void filter(HttpRequest request, HttpResponse response, HttpHandler next)
+            throws IOException
     {
-        HttpServletRequest request = (HttpServletRequest) servletRequest;
-        HttpServletResponse response = (HttpServletResponse) servletResponse;
-
-        String requestURI = request.getRequestURI();
-        if ("/filter".equals(requestURI)) {
-            response.sendError(HttpServletResponse.SC_PAYMENT_REQUIRED);
+        if ("/filter".equals(request.getRequestUri())) {
+            response.sendError(402);
             return;
         }
-        chain.doFilter(request, response);
+        next.handle(request, response);
     }
-
-    @Override
-    public void destroy() {}
 }

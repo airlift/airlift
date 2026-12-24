@@ -83,6 +83,15 @@ public class JaxrsBinder
         resourceBinder.addBinding().toInstance(instance);
     }
 
+    /**
+     * Binds a Guice {@link Provider} directly into the JAX-RS component set without
+     * also registering a standalone type binding in the injector (unlike {@link #bind(Class, Provider)}).
+     */
+    public void bindProvider(Provider<?> provider)
+    {
+        resourceBinder.addBinding().toProvider(provider).in(SINGLETON);
+    }
+
     public JaxrsBinder disableJsonExceptionMapper()
     {
         newOptionalBinder(binder, qualifiedKey(qualifier, MappingEnabled.class)).setBinding().toInstance(DISABLED);

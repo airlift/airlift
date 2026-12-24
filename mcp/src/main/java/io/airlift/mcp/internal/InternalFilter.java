@@ -4,6 +4,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableSet;
 import com.google.inject.Inject;
+import io.airlift.http.server.HttpFilter;
+import io.airlift.http.server.HttpHandler;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.log.Logger;
 import io.airlift.mcp.ErrorHandler;
 import io.airlift.mcp.McpConfig;
@@ -14,11 +18,6 @@ import io.airlift.mcp.McpMetadataMapper;
 import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.JsonRpcResponse;
 import io.airlift.mcp.operations.Operations;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpFilter;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -37,10 +36,6 @@ import static io.airlift.mcp.model.Constants.RPC_MESSAGE_ATTRIBUTE;
 import static io.airlift.mcp.model.JsonRpcErrorCode.INVALID_PARAMS;
 import static io.airlift.mcp.model.JsonRpcErrorCode.INVALID_REQUEST;
 import static io.airlift.mcp.model.JsonRpcErrorCode.PARSE_ERROR;
-import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
-import static jakarta.servlet.http.HttpServletResponse.SC_FORBIDDEN;
-import static jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND;
-import static jakarta.servlet.http.HttpServletResponse.SC_UNAUTHORIZED;
 import static jakarta.ws.rs.HttpMethod.DELETE;
 import static jakarta.ws.rs.HttpMethod.GET;
 import static jakarta.ws.rs.HttpMethod.POST;
@@ -53,7 +48,7 @@ import static java.util.Locale.ROOT;
 import static java.util.Objects.requireNonNull;
 
 public class InternalFilter
-        extends HttpFilter
+        implements HttpFilter
 {
     private static final Logger log = Logger.get(InternalFilter.class);
 
@@ -106,11 +101,11 @@ public class InternalFilter
     }
 
     @Override
-    protected void doFilter(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
-            throws IOException, ServletException
+    public void filter(HttpRequest request, HttpResponse response, HttpHandler next)
+            throws IOException
     {
         if (!isMcpRequest(request)) {
-            chain.doFilter(request, response);
+            next.handle(request, response);
             return;
         }
 
@@ -118,7 +113,7 @@ public class InternalFilter
         if (!allowedOrigins.isEmpty()) {
             String origin = request.getHeader(ORIGIN);
             if ((origin != null) && !allowedOrigins.contains(origin)) {
-                response.sendError(SC_FORBIDDEN, "Origin is not allowed");
+                response.sendError(403, "Origin is not allowed");
                 return;
             }
         }
@@ -130,14 +125,14 @@ public class InternalFilter
 
                 case McpIdentity.Unauthenticated unauthenticated -> {
                     response.setContentType(APPLICATION_JSON);
-                    response.sendError(SC_UNAUTHORIZED, unauthenticated.message());
                     unauthenticated.authenticateHeaders()
                             .forEach(header -> response.addHeader(WWW_AUTHENTICATE, header));
+                    response.sendError(401, unauthenticated.message());
                 }
 
                 case McpIdentity.Unauthorized unauthorized -> {
                     response.setContentType(APPLICATION_JSON);
-                    response.sendError(SC_FORBIDDEN, unauthorized.message());
+                    response.sendError(403, unauthorized.message());
                 }
 
                 case McpIdentity.Error error -> throw error.cause();
@@ -160,7 +155,7 @@ public class InternalFilter
         }
     }
 
-    private void handleMpcRequest(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated)
+    private void handleMpcRequest(HttpRequest request, HttpResponse response, Authenticated<?> authenticated)
             throws Exception
     {
         request.setAttribute(MCP_IDENTITY_ATTRIBUTE, authenticated.identity());
@@ -169,11 +164,11 @@ public class InternalFilter
             case POST -> handleMcpPostRequest(request, response, authenticated);
             case GET -> operations.handleRpcGetRequest(request, response, authenticated);
             case DELETE -> operations.handleRcpDeleteRequest(request, response, authenticated);
-            default -> response.setStatus(SC_NOT_FOUND);
+            default -> response.setStatus(404);
         }
     }
 
-    private void handleMcpPostRequest(HttpServletRequest request, HttpServletResponse response, Authenticated<?> authenticated)
+    private void handleMcpPostRequest(HttpRequest request, HttpResponse response, Authenticated<?> authenticated)
             throws Exception
     {
         checkAcceptHeader(request);
@@ -198,11 +193,11 @@ public class InternalFilter
                 operations.handleRpcResponse(request, response, authenticated, rpcResponse);
             }
 
-            default -> throw exception(SC_BAD_REQUEST, "The server accepts either requests or notifications");
+            default -> throw exception(400, "The server accepts either requests or notifications");
         }
     }
 
-    private static void checkAcceptHeader(HttpServletRequest request)
+    private static void checkAcceptHeader(HttpRequest request)
     {
         Set<String> acceptMediaTypes = parseAcceptHeader(request.getHeader(ACCEPT));
         if (!acceptMediaTypes.contains(APPLICATION_JSON)) {
@@ -211,7 +206,7 @@ public class InternalFilter
         request.setAttribute(ACCEPTS_STREAMING_ATTRIBUTE, acceptMediaTypes.contains(SERVER_SENT_EVENTS));
     }
 
-    private Object readBody(HttpServletRequest request)
+    private Object readBody(HttpRequest request)
             throws Exception
     {
         request.setAttribute(BODY_READ_ATTRIBUTE, true);
@@ -230,10 +225,10 @@ public class InternalFilter
         }
     }
 
-    private boolean isMcpRequest(HttpServletRequest request)
+    private boolean isMcpRequest(HttpRequest request)
     {
         if (ALLOWED_HTTP_METHODS.contains(request.getMethod().toUpperCase(ROOT))) {
-            return metadata.map(request).uriPath().equals(request.getRequestURI());
+            return metadata.map(request).uriPath().equals(request.getRequestUri());
         }
         return false;
     }

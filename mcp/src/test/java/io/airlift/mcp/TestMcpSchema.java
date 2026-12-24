@@ -7,8 +7,13 @@ import io.airlift.http.server.testing.TestingHttpServer;
 import io.airlift.mcp.operations.legacy.sessions.StandardSessionController;
 import io.airlift.mcp.storage.MemoryStorageController;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.HashMap;
@@ -23,6 +28,7 @@ import static io.airlift.mcp.TestingClient.buildClient;
 import static java.util.function.Function.identity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 /**
  * Tests the {@link McpSchema} override feature: {@code @McpTool(inputSchema = ...)} and
@@ -30,8 +36,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * schema with one built from a raw JSON string, a class, or a fully-qualified class name.
  */
 @SuppressWarnings("SameParameterValue")
+@TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpSchema
 {
+    @Parameter
+    private String serverImplementation;
+
     // A raw schema whose distinctive "custom" property proves it was used verbatim rather than
     // being derived from the tool method's parameters/return type.
     private static final String RAW_SCHEMA = "{\"type\":\"object\",\"properties\":{\"custom\":{\"type\":\"string\"}},\"required\":[\"custom\"]}";
@@ -42,15 +54,24 @@ public class TestMcpSchema
 
     public record CustomOutput(boolean ok) {}
 
-    private final Closer closer = Closer.create();
+    private Closer closer;
 
     private Map<String, Tool> goodTools;
 
-    @AfterEach
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void setupBackend()
+    {
+        closer = Closer.create();
+        goodTools = null;
+    }
+
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void teardown()
             throws IOException
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @Test
@@ -172,7 +193,7 @@ public class TestMcpSchema
         return goodTools;
     }
 
-    private static TestingServer buildServer(Class<?> endpointsClass)
+    private TestingServer buildServer(Class<?> endpointsClass)
     {
         Function<McpModule.Builder, Module> applicator = builder -> builder
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
@@ -180,7 +201,7 @@ public class TestMcpSchema
                 .withLegacyBindings().withSessions(binding -> binding.to(StandardSessionController.class).in(SINGLETON))
                 .withAllInClass(endpointsClass)
                 .build();
-        return new TestingServer(ImmutableMap.of(), Optional.empty(), applicator);
+        return new TestingServer(serverImplementation, ImmutableMap.of(), Optional.empty(), applicator);
     }
 
     @SuppressWarnings("unchecked")

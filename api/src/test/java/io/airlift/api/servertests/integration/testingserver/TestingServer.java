@@ -28,13 +28,17 @@ public class TestingServer
     static {
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
 
     private final Injector injector;
     private final URI baseUri;
 
     public TestingServer(int port)
+    {
+        this(port, "jetty");
+    }
+
+    public TestingServer(int port, String serverImplementation)
     {
         ImmutableList.Builder<Module> modules = ImmutableList.<Module>builder()
                 .add(new TestingServerModule())
@@ -44,7 +48,8 @@ public class TestingServer
                 .add(new JaxrsModule());
 
         ImmutableMap.Builder<String, String> serverProperties = ImmutableMap.<String, String>builder()
-                .put("node.environment", "testing");
+                .put("node.environment", "testing")
+                .put("http-server.implementation", serverImplementation);
 
         injector = new Bootstrap(modules.build())
                 .doNotInitializeLogging()

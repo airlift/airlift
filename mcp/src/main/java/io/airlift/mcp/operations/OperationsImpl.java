@@ -3,6 +3,8 @@ package io.airlift.mcp.operations;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.Inject;
 import com.google.inject.name.Named;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.log.Logger;
 import io.airlift.mcp.McpClientException;
 import io.airlift.mcp.McpConfig;
@@ -54,8 +56,6 @@ import io.airlift.mcp.model.SubscribeListChanged;
 import io.airlift.mcp.model.SubscriptionNotifications;
 import io.airlift.mcp.model.Tool;
 import io.airlift.mcp.reflection.IconHelper;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
@@ -67,7 +67,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static io.airlift.http.server.tracing.TracingServletFilter.updateRequestSpan;
+import static io.airlift.http.server.tracing.TracingHttpFilter.updateRequestSpan;
 import static io.airlift.mcp.McpException.exception;
 import static io.airlift.mcp.McpException.exceptionWithData;
 import static io.airlift.mcp.McpModule.MCP_SERVER_ICONS;
@@ -98,9 +98,6 @@ import static io.airlift.mcp.operations.McpTracingAttributes.MCP_RESOURCE_URI;
 import static io.airlift.mcp.operations.Operations.convertParams;
 import static io.airlift.mcp.operations.Operations.writeResult;
 import static io.airlift.mcp.operations.RequestMetadata.SUPPORTED_VERSIONS;
-import static jakarta.servlet.http.HttpServletResponse.SC_ACCEPTED;
-import static jakarta.servlet.http.HttpServletResponse.SC_METHOD_NOT_ALLOWED;
-import static jakarta.servlet.http.HttpServletResponse.SC_NOT_FOUND;
 import static java.util.Objects.requireNonNull;
 
 public class OperationsImpl
@@ -142,7 +139,7 @@ public class OperationsImpl
     }
 
     @Override
-    public void handleRpcRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         String method = rpcRequest.method();
         Object requestId = rpcRequest.id();
@@ -193,28 +190,28 @@ public class OperationsImpl
     }
 
     @Override
-    public void handleRpcNotification(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcNotification(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         // not sure what we're supposed to do now
-        response.setStatus(SC_ACCEPTED);
+        response.setStatus(202);
     }
 
     @Override
-    public void handleRpcResponse(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
+    public void handleRpcResponse(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
     {
-        response.setStatus(SC_NOT_FOUND);
+        response.setStatus(404);
     }
 
     @Override
-    public void handleRcpDeleteRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRcpDeleteRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
-        response.setStatus(SC_METHOD_NOT_ALLOWED);
+        response.setStatus(405);
     }
 
     @Override
-    public void handleRpcGetRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRpcGetRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
-        response.setStatus(SC_METHOD_NOT_ALLOWED);
+        response.setStatus(405);
     }
 
     private Meta<?> subscriptionsList(RequestContextImpl requestContext, Object requestId, SubscriptionNotifications subscriptionNotifications)
