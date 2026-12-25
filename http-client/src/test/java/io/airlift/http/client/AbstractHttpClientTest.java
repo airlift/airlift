@@ -66,6 +66,7 @@ import static com.google.common.base.Throwables.getStackTraceAsString;
 import static com.google.common.base.Throwables.throwIfInstanceOf;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static io.airlift.http.client.FullJsonResponseHandler.createFullJsonResponseHandler;
+import static io.airlift.http.client.HeaderNames.ACCEPT_ENCODING;
 import static io.airlift.http.client.HeaderNames.AUTHORIZATION;
 import static io.airlift.http.client.HeaderNames.CONTENT_LENGTH;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
@@ -756,6 +757,35 @@ public abstract class AbstractHttpClientTest
             StringResponse response = executeRequest(server, request, createStringResponseHandler());
             assertThat(response.getHeader(CONTENT_TYPE)).hasValue("application/json");
             assertThat(response.getBody()).isEqualTo(json);
+        }
+    }
+
+    @Test
+    public void testAcceptEncodingReplacesCompressionDefault()
+            throws Exception
+    {
+        try (CloseableTestHttpServer server = newServer()) {
+            String json = "{\"fuite\":\"apple\",\"hello\":\"world\"}";
+            server.servlet().setResponseBody(json);
+            server.servlet().addResponseHeader(CONTENT_TYPE.toString(), "application/json");
+            Request request = prepareGet()
+                    .setUri(server.baseURI())
+                    .setHeader(ACCEPT_ENCODING, "identity")
+                    .build();
+
+            HttpClientConfig config = createClientConfig().setGzipCompressionEnabled(true);
+            StatusResponse response = executeRequest(server, config, request, createStatusResponseHandler());
+            assertThat(server.servlet().getRequestHeaders(ACCEPT_ENCODING)).containsExactly("identity");
+            // headers read before the body are as sent, and only an uncompressed response has a length
+            assertThat(response.getHeader(CONTENT_LENGTH)).contains(String.valueOf(json.length()));
+
+            // without the caller's header, the client asks for the encodings it decodes
+            Request defaultRequest = prepareGet()
+                    .setUri(server.baseURI())
+                    .build();
+            StringResponse defaultResponse = executeRequest(server, config, defaultRequest, createStringResponseHandler());
+            assertThat(server.servlet().getRequestHeaders(ACCEPT_ENCODING)).containsExactly("gzip");
+            assertThat(defaultResponse.getBody()).isEqualTo(json);
         }
     }
 

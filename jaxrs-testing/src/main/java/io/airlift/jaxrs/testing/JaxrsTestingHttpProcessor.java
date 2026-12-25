@@ -16,6 +16,7 @@ package io.airlift.jaxrs.testing;
 
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableSet;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.ByteBufferBodyGenerator;
 import io.airlift.http.client.FileBodyGenerator;
 import io.airlift.http.client.HeaderName;
@@ -113,6 +114,7 @@ public class JaxrsTestingHttpProcessor
                         yield stream.readAllBytes();
                     }
                 }
+                case AsyncBodyGenerator _ -> throw new UnsupportedOperationException("Asynchronous request bodies are not supported");
             };
             Entity<byte[]> entity = Entity.entity(bytes, (String) requestHeaders.get(CONTENT_TYPE).stream().collect(onlyElement()));
             invocation = invocationBuilder.build(request.getMethod(), entity);

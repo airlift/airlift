@@ -8,6 +8,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ListMultimap;
 import com.google.common.net.HostAndPort;
 import com.google.common.primitives.Ints;
+import io.airlift.http.client.AsyncBodyGenerator;
 import io.airlift.http.client.BodyGenerator;
 import io.airlift.http.client.ByteBufferBodyGenerator;
 import io.airlift.http.client.FileBodyGenerator;
@@ -70,6 +71,7 @@ import org.eclipse.jetty.client.transport.internal.HttpConnectionOverHTTP;
 import org.eclipse.jetty.compression.Compression;
 import org.eclipse.jetty.compression.client.CompressionContentDecoderFactory;
 import org.eclipse.jetty.http.HttpCookieStore;
+import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpScheme;
 import org.eclipse.jetty.http.HttpVersion;
 import org.eclipse.jetty.http2.client.HTTP2Client;
@@ -118,6 +120,7 @@ import java.util.Queue;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
@@ -129,9 +132,12 @@ import java.util.stream.Stream;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.net.InetAddresses.isInetAddress;
+import static io.airlift.concurrent.MoreFutures.addExceptionCallback;
+import static io.airlift.http.client.HeaderNames.ACCEPT_ENCODING;
 import static io.airlift.http.client.ResponseHandlerUtils.propagate;
 import static io.airlift.http.client.ResponseHandlerUtils.sanitizeUri;
 import static io.airlift.node.AddressToHostname.tryDecodeHostnameToAddress;
@@ -201,6 +207,7 @@ public class JettyHttpClient
     private final HttpClientLogger requestLogger;
     private final JettyClientDiagnostics clientDiagnostics;
     private final ByteBufferPool.Sized sizedByteBufferPool;
+    private final Set<JettyResponseFuture<?, ?>> pendingResponses = ConcurrentHashMap.newKeySet();
 
     public JettyHttpClient()
     {
@@ -789,6 +796,7 @@ public class JettyHttpClient
     public <T, E extends Exception> T execute(Request request, ResponseHandler<T, E> responseHandler)
             throws E
     {
+        checkNotAsyncBody(request);
         request = applyRequestFilters(request);
 
         Span span = startSpan(request);
@@ -821,6 +829,7 @@ public class JettyHttpClient
     @Override
     public StreamingResponse executeStreaming(Request request)
     {
+        checkNotAsyncBody(request);
         request = applyRequestFilters(request);
 
         Span span = startSpan(request);
@@ -1042,6 +1051,26 @@ public class JettyHttpClient
         requireNonNull(request, "request is null");
         requireNonNull(responseHandler, "responseHandler is null");
 
+        if (!(request.getBodyGenerator() instanceof AsyncBodyGenerator generator)) {
+            return internalExecuteAsync(request, responseHandler);
+        }
+        // the body belongs to the request that claimed it, which this request must not fail
+        checkState(generator.body().claim(), "body is already bound to a request");
+        // writes fail with the request rather than wait for a request that never ends
+        HttpResponseFuture<T> future;
+        try {
+            future = internalExecuteAsync(request, responseHandler);
+        }
+        catch (RuntimeException | Error e) {
+            generator.fail(e);
+            throw e;
+        }
+        addExceptionCallback(future, generator::fail);
+        return future;
+    }
+
+    private <T, E extends Exception> HttpResponseFuture<T> internalExecuteAsync(Request request, StreamingResponseHandler<T, E> responseHandler)
+    {
         try {
             request = applyRequestFilters(request);
         }
@@ -1053,18 +1082,33 @@ public class JettyHttpClient
             return new FailedHttpResponseFuture<>(e);
         }
 
+        long maxLength = getMaxResponseLength(request, responseHandler);
+
         Span span = startSpan(request);
         request = injectTracing(request, span);
 
         RequestContext jettyRequest = buildRequestContext(request);
 
-        DataSize maxResponseContentLength = getMaxResponseContentLength(request);
-        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete);
-        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, Ints.saturatedCast(maxResponseContentLength.toBytes()));
+        JettyResponseFuture<T, E> future = new JettyResponseFuture<>(request, jettyRequest.request(), jettyRequest.sizeListener()::getBytes, responseHandler, span, stats, recordRequestComplete, pendingResponses);
+        JettyResponseListener<T, E> listener = new JettyResponseListener<>(jettyRequest.request(), future, maxLength, httpClient.getExecutor());
         jettyRequest.logResponseSize(listener::getBytesReceived);
 
+        // a request whose body failed before it was sent fails without acquiring a connection
+        Throwable abortCause = jettyRequest.request().getAbortCause();
+        if (abortCause != null) {
+            requestLogger.log(jettyRequest.info(), ResponseInfo.failed(Optional.empty(), Optional.of(abortCause)));
+            future.failed(abortCause);
+            return future;
+        }
+
+        // the future leaves the set when it completes
+        pendingResponses.add(future);
         try {
             return listener.send();
+        }
+        catch (Error e) {
+            future.failed(e);
+            throw e;
         }
         catch (RuntimeException e) {
             if (!(e instanceof RejectedExecutionException)) {
@@ -1075,6 +1119,17 @@ public class JettyHttpClient
             future.failed(e);
             return future;
         }
+        finally {
+            if (request.getBodyGenerator() instanceof AsyncBodyGenerator generator) {
+                generator.body().sent(jettyRequest.request());
+            }
+        }
+    }
+
+    // an asynchronous body is owned by the asynchronous request that claims it, which fails the body when it fails
+    private static void checkNotAsyncBody(Request request)
+    {
+        checkArgument(!(request.getBodyGenerator() instanceof AsyncBodyGenerator), "AsyncBodyGenerator requires executeAsync");
     }
 
     private Request applyRequestFilters(Request request)
@@ -1135,7 +1190,13 @@ public class JettyHttpClient
         }
 
         jettyRequest.method(finalRequest.getMethod());
-        jettyRequest.headers(headers -> finalRequest.getHeaders().forEach(((headerName, values) -> headers.add(headerName.toString(), values))));
+        jettyRequest.headers(headers -> {
+            // the caller's Accept-Encoding replaces the one Jetty adds for the client's decoders
+            if (finalRequest.getHeaders().containsKey(ACCEPT_ENCODING)) {
+                headers.remove(HttpHeader.ACCEPT_ENCODING);
+            }
+            finalRequest.getHeaders().forEach((headerName, value) -> headers.add(headerName.toString(), value));
+        });
         BodyGenerator bodyGenerator = finalRequest.getBodyGenerator();
         if (bodyGenerator != null) {
             switch (bodyGenerator) {
@@ -1143,6 +1204,7 @@ public class JettyHttpClient
                 case ByteBufferBodyGenerator generator -> jettyRequest.body(new ByteBufferRequestContent(generator.getByteBuffers()));
                 case FileBodyGenerator generator -> jettyRequest.body(new PathRequestContent(generator.getContentType().toString(), generator.getPath(), sizedByteBufferPool));
                 case StreamingBodyGenerator generator -> jettyRequest.body(new InputStreamRequestContent(generator.contentType(), generator.source(), sizedByteBufferPool));
+                case AsyncBodyGenerator generator -> jettyRequest.body(generator.body().bind(jettyRequest));
             }
         }
 
@@ -1201,6 +1263,16 @@ public class JettyHttpClient
                                 e instanceof InterruptedException ||
                                 e instanceof IllegalArgumentException ||
                                 e instanceof IllegalStateException);
+    }
+
+    private long getMaxResponseLength(Request request, StreamingResponseHandler<?, ?> responseHandler)
+    {
+        if (responseHandler instanceof BufferingResponseHandler) {
+            // a buffered body is held in memory and indexed by int
+            return Ints.saturatedCast(getMaxResponseContentLength(request).toBytes());
+        }
+        // a streaming handler does not hold the body in memory, so a request may raise its limit past the client's
+        return request.getMaxResponseContentLength().orElse(maxResponseContentLength).toBytes();
     }
 
     private DataSize getMaxResponseContentLength(Request request)
@@ -1346,6 +1418,12 @@ public class JettyHttpClient
         return requestLogger.getQueueSize();
     }
 
+    @VisibleForTesting
+    int getPendingResponseCount()
+    {
+        return pendingResponses.size();
+    }
+
     private static String dumpDestination(Destination destination)
     {
         long now = System.nanoTime();
@@ -1417,6 +1495,13 @@ public class JettyHttpClient
         return new Duration(nanos, NANOSECONDS).getValue(MILLISECONDS);
     }
 
+    /**
+     * Closes the client. Closing the client completes every response future still pending: a request that has not
+     * completed fails, unless its response handler is still running, in which case it completes when the handler returns.
+     * A streaming handler's {@code handleHeaders} or body consumer {@code accept} still running when close stops waiting
+     * for the client's threads may overlap that failure. The exception handlers of pending requests may run on the
+     * thread that calls close, so they must not wait on close or on other requests of this client.
+     */
     @PreDestroy
     @Override
     public void close()
@@ -1425,8 +1510,22 @@ public class JettyHttpClient
         // you will create a several second busy wait loop
         closeQuietly(httpClient);
         closeQuietly((LifeCycle) httpClient.getExecutor());
-        closeQuietly(httpClient.getScheduler());
-        requestLogger.close();
+        try {
+            // The pool drops the jobs still queued when it stops, without running or closing them, and with them
+            // any exchange whose completion was among them. A request submitted from here on is rejected.
+            for (JettyResponseFuture<?, ?> future : pendingResponses) {
+                try {
+                    future.clientClosed();
+                }
+                catch (RuntimeException e) {
+                    log.warn(e, "Error completing response future on close");
+                }
+            }
+        }
+        finally {
+            closeQuietly(httpClient.getScheduler());
+            requestLogger.close();
+        }
     }
 
     @Override
