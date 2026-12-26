@@ -59,6 +59,18 @@
 
             <dependency>
                 <groupId>io.airlift</groupId>
+                <artifactId>http-client-jetty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-spi</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
                 <artifactId>http-server</artifactId>
                 <version>${project.version}</version>
             </dependency>
