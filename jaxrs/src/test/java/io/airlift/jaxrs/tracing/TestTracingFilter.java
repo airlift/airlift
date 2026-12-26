@@ -11,7 +11,6 @@ import org.glassfish.jersey.internal.MapPropertiesDelegate;
 import org.glassfish.jersey.server.ContainerRequest;
 import org.glassfish.jersey.server.ExtendedUriInfo;
 import org.glassfish.jersey.server.internal.routing.RoutingContext;
-import org.glassfish.jersey.uri.UriTemplate;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -21,7 +20,6 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,10 +31,10 @@ public class TestTracingFilter
     public void testRoute()
     {
         // matched templates arrive in reverse matching order, most recently matched first
-        assertThat(TracingFilter.route(templates())).isEmpty();
-        assertThat(TracingFilter.route(templates("/"))).isEmpty();
-        assertThat(TracingFilter.route(templates("/{id}", "/v1/service/"))).isEqualTo("/v1/service/{id}");
-        assertThat(TracingFilter.route(templates("details", "/{id}", "/v1/service"))).isEqualTo("/v1/service/{id}/details");
+        assertThat(TracingFilter.route(List.of())).isEmpty();
+        assertThat(TracingFilter.route(List.of("/"))).isEmpty();
+        assertThat(TracingFilter.route(List.of("/{id}", "/v1/service/"))).isEqualTo("/v1/service/{id}");
+        assertThat(TracingFilter.route(List.of("details", "/{id}", "/v1/service"))).isEqualTo("/v1/service/{id}/details");
     }
 
     @Test
@@ -49,7 +47,7 @@ public class TestTracingFilter
         // pushTemplates consumes one match result per template
         routingContext.pushMatchResult(matcher);
         routingContext.pushMatchResult(matcher);
-        routingContext.pushTemplates(new UriTemplate("/v1/service"), new UriTemplate("/{id}"));
+        routingContext.pushTemplates(new org.glassfish.jersey.uri.UriTemplate("/v1/service"), new org.glassfish.jersey.uri.UriTemplate("/{id}"));
         TestingSpan span = new TestingSpan(true);
         request.setProperty(TracingFilter.REQUEST_SPAN, span);
 
@@ -109,13 +107,6 @@ public class TestTracingFilter
                 throw new AssertionError("route should not be computed");
             }
         };
-    }
-
-    private static List<UriTemplate> templates(String... templates)
-    {
-        return Stream.of(templates)
-                .map(UriTemplate::new)
-                .toList();
     }
 
     private static class TestingSpan

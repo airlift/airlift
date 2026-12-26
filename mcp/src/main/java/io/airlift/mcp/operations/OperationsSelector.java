@@ -2,13 +2,13 @@ package io.airlift.mcp.operations;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.inject.Inject;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.mcp.McpIdentity;
 import io.airlift.mcp.model.JsonRpcRequest;
 import io.airlift.mcp.model.JsonRpcResponse;
 import io.airlift.mcp.model.Protocol;
 import io.airlift.mcp.operations.legacy.LegacyOperations;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 import java.util.Optional;
 import java.util.Set;
@@ -34,36 +34,36 @@ public class OperationsSelector
     }
 
     @Override
-    public void handleRpcRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         select(request).handleRpcRequest(request, response, authenticated, rpcRequest);
     }
 
     @Override
-    public void handleRpcNotification(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcNotification(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         select(request).handleRpcNotification(request, response, authenticated, rpcRequest);
     }
 
     @Override
-    public void handleRpcResponse(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
+    public void handleRpcResponse(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
     {
         select(request).handleRpcResponse(request, response, authenticated, rpcResponse);
     }
 
     @Override
-    public void handleRcpDeleteRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRcpDeleteRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
         select(request).handleRcpDeleteRequest(request, response, authenticated);
     }
 
     @Override
-    public void handleRpcGetRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRpcGetRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
         select(request).handleRpcGetRequest(request, response, authenticated);
     }
 
-    private Operations select(HttpServletRequest request)
+    private Operations select(HttpRequest request)
     {
         Optional<String> maybeProtocolVersion = Optional.ofNullable(request.getHeader(HEADER_PROTOCOL_VERSION));
         Protocol protocol = maybeProtocolVersion

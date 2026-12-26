@@ -2,10 +2,10 @@ package io.airlift.mcp.messages;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.mcp.McpException;
 import io.airlift.mcp.messages.SentMessages.SentMessage;
 import io.airlift.mcp.model.JsonRpcErrorDetail;
-import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -41,7 +41,7 @@ class MessageWriterImpl
         void setContentType(String type);
 
         @VisibleForTesting
-        static ResponseFacade build(HttpServletResponse response)
+        static ResponseFacade build(HttpResponse response)
         {
             return new ResponseFacade()
             {
@@ -61,7 +61,7 @@ class MessageWriterImpl
         }
     }
 
-    MessageWriterImpl(HttpServletResponse response, boolean resumable)
+    MessageWriterImpl(HttpResponse response, boolean resumable)
     {
         this(ResponseFacade.build(response), resumable);
     }

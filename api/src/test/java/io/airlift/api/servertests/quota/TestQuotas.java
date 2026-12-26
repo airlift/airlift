@@ -61,12 +61,19 @@ public class TestQuotas
         {
             super(BadQuotaService.class);
         }
+
+        void startWith(String implementation)
+        {
+            startServer(implementation);
+        }
     }
 
     @Test
     public void testMissingQuotas()
     {
-        assertThatThrownBy(BadQuotasServer::new).isInstanceOf(ApplicationConfigurationException.class);
+        BadQuotasServer bad = new BadQuotasServer();
+        assertThatThrownBy(() -> bad.startWith(serverImplementation))
+                .isInstanceOf(ApplicationConfigurationException.class);
     }
 
     @Test

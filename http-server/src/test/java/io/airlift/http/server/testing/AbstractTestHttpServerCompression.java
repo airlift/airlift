@@ -7,16 +7,18 @@ import io.airlift.http.client.Request;
 import io.airlift.http.client.StringResponseHandler;
 import io.airlift.http.client.jetty.JettyHttpClient;
 import io.airlift.http.server.HttpConfig;
+import io.airlift.http.server.HttpHandler;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.http.server.HttpServer.ClientCertificate;
 import io.airlift.http.server.HttpServerConfig;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.ServerFeature;
 import io.airlift.node.NodeInfo;
-import jakarta.servlet.ServletConfig;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.Optional;
@@ -24,12 +26,16 @@ import java.util.Set;
 
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
-import static jakarta.servlet.http.HttpServletResponse.SC_OK;
 import static java.util.Objects.requireNonNull;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@ParameterizedClass
+@ValueSource(strings = "jetty")
 public abstract class AbstractTestHttpServerCompression
 {
+    @Parameter
+    private String serverImplementation;
+
     @Test
     void testCompressionRoundTrip()
             throws Exception
@@ -44,7 +50,7 @@ public abstract class AbstractTestHttpServerCompression
                         .setHeader(HeaderName.of("Accept-Encoding"), acceptEncoding())
                         .build();
                 StringResponseHandler.StringResponse execute = client.execute(request, createStringResponseHandler());
-                assertThat(execute.getStatusCode()).isEqualTo(SC_OK);
+                assertThat(execute.getStatusCode()).isEqualTo(200);
                 assertThat(execute.getBody()).isEqualTo(DUMMY_TEXT.substring(0, minCompressionSize()));
             }
         }
@@ -67,7 +73,7 @@ public abstract class AbstractTestHttpServerCompression
                         .setHeader(HeaderName.of("Accept-Encoding"), acceptEncoding())
                         .build();
                 StringResponseHandler.StringResponse execute = client.execute(request, createStringResponseHandler());
-                assertThat(execute.getStatusCode()).isEqualTo(SC_OK);
+                assertThat(execute.getStatusCode()).isEqualTo(200);
                 assertThat(execute.getHeader(HeaderName.of("Content-Encoding")).orElseThrow()).isEqualTo(acceptEncoding());
                 assertThat(execute.getBody()).isNotEqualTo(DUMMY_TEXT.repeat(10));
             }
@@ -93,7 +99,7 @@ public abstract class AbstractTestHttpServerCompression
                         .setHeader(HeaderName.of("Accept-Encoding"), acceptEncoding())
                         .build();
                 StringResponseHandler.StringResponse execute = client.execute(request, createStringResponseHandler());
-                assertThat(execute.getStatusCode()).isEqualTo(SC_OK);
+                assertThat(execute.getStatusCode()).isEqualTo(200);
                 assertThat(execute.getBody()).isEqualTo(DUMMY_TEXT.substring(0, minCompressionSize() - 1));
             }
         }
@@ -114,7 +120,7 @@ public abstract class AbstractTestHttpServerCompression
             throws IOException
     {
         NodeInfo nodeInfo = new NodeInfo("test");
-        HttpServerConfig config = httpServerConfig();
+        HttpServerConfig config = httpServerConfig().setImplementation(serverImplementation);
         HttpConfig httpConfig = new HttpConfig().setHttpPort(0);
         HttpServerInfo httpServerInfo = new HttpServerInfo(config, Optional.of(httpConfig), Optional.empty(), nodeInfo);
         return new TestingHttpServer(
@@ -124,38 +130,30 @@ public abstract class AbstractTestHttpServerCompression
                 config,
                 Optional.of(httpConfig),
                 Optional.empty(),
-                new ContentEncodingServlet(responseText),
+                new ContentEncodingHandler(responseText),
                 Set.of(),
                 Set.of(),
                 ServerFeature.defaults(),
                 ClientCertificate.NONE);
     }
 
-    private static class ContentEncodingServlet
-            extends HttpServlet
+    private static class ContentEncodingHandler
+            implements HttpHandler
     {
         private final String responseText;
 
-        public ContentEncodingServlet(String responseText)
+        public ContentEncodingHandler(String responseText)
         {
             this.responseText = requireNonNull(responseText, "responseText is null");
         }
 
         @Override
-        public synchronized void init(ServletConfig config) {}
-
-        @Override
-        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+        public void handle(HttpRequest req, HttpResponse resp)
+                throws IOException
         {
-            resp.setStatus(SC_OK);
+            resp.setStatus(200);
             resp.setContentType("text/plain");
-
-            try {
-                resp.getWriter().write(responseText);
-            }
-            catch (IOException e) {
-                throw new RuntimeException(e);
-            }
+            resp.getWriter().write(responseText);
         }
     }
 

@@ -55,6 +55,8 @@
         <module>http-client-netty</module>
         <module>http-client-spi</module>
         <module>http-server</module>
+        <module>http-server-jetty</module>
+        <module>http-server-spi</module>
         <module>jackson</module>
         <module>jaxrs</module>
         <module>jaxrs-testing</module>
@@ -226,6 +228,18 @@
             <dependency>
                 <groupId>io.airlift</groupId>
                 <artifactId>http-server</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-server-jetty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-server-spi</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

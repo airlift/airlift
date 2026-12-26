@@ -29,12 +29,16 @@ public class TestingServer
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
         logging.setLevel("io.modelcontextprotocol.spec.McpSchema", Level.ERROR);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
 
     private final Injector injector;
 
     public TestingServer(Map<String, String> properties, Optional<Module> additionalModule, Function<McpModule.Builder, Module> mcpModuleApplicator)
+    {
+        this("jetty", properties, additionalModule, mcpModuleApplicator);
+    }
+
+    public TestingServer(String httpServerImplementation, Map<String, String> properties, Optional<Module> additionalModule, Function<McpModule.Builder, Module> mcpModuleApplicator)
     {
         Module mcpModule = mcpModuleApplicator.apply(McpModule.builder());
 
@@ -52,6 +56,7 @@ public class TestingServer
         ImmutableMap.Builder<String, String> serverProperties = ImmutableMap.<String, String>builder()
                 .put("node.environment", "testing")
                 .put("mcp.resource-subscription.cache-period", "1ms")
+                .put("http-server.implementation", httpServerImplementation)
                 .putAll(properties);
 
         injector = new Bootstrap(modules.build())

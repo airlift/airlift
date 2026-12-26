@@ -1,6 +1,7 @@
 package io.airlift.mcp.reflection;
 
 import com.google.common.collect.ImmutableList;
+import io.airlift.http.server.HttpRequest;
 import io.airlift.json.JsonMapperProvider;
 import io.airlift.mcp.McpDefaultValue;
 import io.airlift.mcp.McpDescription;
@@ -31,7 +32,6 @@ import io.airlift.mcp.reflection.MethodParameter.ReadResourceRequestParameter;
 import io.airlift.mcp.reflection.MethodParameter.ResourceTemplateValuesParameter;
 import io.airlift.mcp.reflection.MethodParameter.SourceResourceParameter;
 import io.airlift.mcp.reflection.MethodParameter.SourceResourceTemplateParameter;
-import jakarta.servlet.http.HttpServletRequest;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -89,7 +89,7 @@ public interface ReflectionHelper
                     Parameter parameter = method.getParameters()[index];
                     Type genericType = method.getGenericParameterTypes()[index];
 
-                    if (parameter.getType().equals(HttpServletRequest.class)) {
+                    if (parameter.getType().equals(HttpRequest.class)) {
                         return HttpRequestParameter.INSTANCE;
                     }
 
@@ -145,7 +145,7 @@ public interface ReflectionHelper
                 .collect(toImmutableList());
     }
 
-    static Object retrieveIdentityValue(HttpServletRequest request)
+    static Object retrieveIdentityValue(HttpRequest request)
             throws McpException
     {
         Object identity = request.getAttribute(MCP_IDENTITY_ATTRIBUTE);

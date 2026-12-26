@@ -1,11 +1,11 @@
 package io.airlift.mcp;
 
-import jakarta.servlet.http.HttpServletRequest;
+import io.airlift.http.server.HttpRequest;
 
 public interface McpIdentityMapper
 {
     /**
      * Map the request to an McpIdentity
      */
-    McpIdentity map(HttpServletRequest request);
+    McpIdentity map(HttpRequest request);
 }

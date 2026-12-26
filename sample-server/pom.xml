@@ -55,7 +55,7 @@
 
         <dependency>
             <groupId>io.airlift</groupId>
-            <artifactId>http-server</artifactId>
+            <artifactId>http-server-spi</artifactId>
         </dependency>
 
         <dependency>
@@ -124,6 +124,12 @@
         <dependency>
             <groupId>org.weakref</groupId>
             <artifactId>jmxutils</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>http-server</artifactId>
+            <scope>runtime</scope>
         </dependency>
 
         <dependency>

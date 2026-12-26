@@ -3,8 +3,8 @@ package io.airlift.mcp.internal;
 import com.google.inject.Binder;
 import com.google.inject.Key;
 import com.google.inject.Module;
+import io.airlift.http.server.HttpFilter;
 import io.airlift.mcp.McpEntities;
-import jakarta.servlet.Filter;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
@@ -35,8 +35,8 @@ public class InternalMcpModule
         binder.bind(McpEntities.class).to(InternalEntities.class).in(SINGLETON);
 
         newSetBinder(binder, filterBindingAnnotation
-                .map(annotation -> Key.get(Filter.class, annotation))
-                .orElseGet(() -> Key.get(Filter.class)))
+                .map(annotation -> Key.get(HttpFilter.class, annotation))
+                .orElseGet(() -> Key.get(HttpFilter.class)))
                 .addBinding()
                 .to(InternalFilter.class)
                 .in(SINGLETON);

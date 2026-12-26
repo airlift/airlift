@@ -1,15 +1,15 @@
 package io.airlift.mcp;
 
+import io.airlift.http.server.HttpRequest;
 import io.airlift.mcp.McpIdentity.Authenticated;
 import io.airlift.mcp.model.InitializeRequest.ClientCapabilities;
 import io.airlift.mcp.model.LoggingLevel;
-import jakarta.servlet.http.HttpServletRequest;
 
 import java.util.Optional;
 
 public interface McpRequestContext
 {
-    HttpServletRequest request();
+    HttpRequest request();
 
     Authenticated<?> identity();
 

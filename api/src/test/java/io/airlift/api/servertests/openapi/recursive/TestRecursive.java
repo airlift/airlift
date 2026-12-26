@@ -17,6 +17,7 @@ import io.airlift.api.servertests.ServerTestBase;
 import io.airlift.json.JsonCodec;
 import io.airlift.json.JsonCodecFactory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -32,8 +33,8 @@ public class TestRecursive
 {
     private static final JsonCodec<OpenAPI> OPEN_API_CODEC = new JsonCodecFactory().prettyPrint().jsonCodec(OpenAPI.class);
 
-    private final OpenApiProvider openApiProvider;
-    private final Collection<ModelServiceType> modelServiceTypes;
+    private OpenApiProvider openApiProvider;
+    private Collection<ModelServiceType> modelServiceTypes;
 
     public TestRecursive()
     {
@@ -41,7 +42,11 @@ public class TestRecursive
                 .addApi(apiBuilder -> apiBuilder.add(ComplexRecursiveService.class))
                 .addApi(apiBuilder -> apiBuilder.add(SimpleRecursiveService.class))
                 .withOpenApiMetadata(new OpenApiMetadata(Optional.empty(), ImmutableList.of(), "/", Duration.ofMinutes(5), OPENAPI_3_0_1)));
+    }
 
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void initOpenApi()
+    {
         openApiProvider = injector.getInstance(OpenApiProvider.class);
         modelServiceTypes = injector.getInstance(Key.get(new TypeLiteral<>() {}));
     }
