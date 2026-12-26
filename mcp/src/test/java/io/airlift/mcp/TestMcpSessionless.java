@@ -6,7 +6,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static io.airlift.mcp.TestMcp.Mode.SESSIONLESS;
 
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpSessionless
         extends TestMcp
 {

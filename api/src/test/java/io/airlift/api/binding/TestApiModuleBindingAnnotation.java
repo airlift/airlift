@@ -155,7 +155,7 @@ public class TestApiModuleBindingAnnotation
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "jetty")
+    @ValueSource(strings = {"jetty", "netty"})
     public void testTwoAnnotatedHttpServersHaveIndependentApiAndOpenApiResources(String serverImplementation)
             throws Exception
     {
@@ -163,7 +163,7 @@ public class TestApiModuleBindingAnnotation
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "jetty")
+    @ValueSource(strings = {"jetty", "netty"})
     public void testDefaultAndAnnotatedHttpServersHaveIndependentApiAndOpenApiResources(String serverImplementation)
             throws Exception
     {
@@ -171,7 +171,7 @@ public class TestApiModuleBindingAnnotation
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "jetty")
+    @ValueSource(strings = {"jetty", "netty"})
     public void testTwoAnnotatedHttpServersKeepQualifiedRegistrationsIndependent(String serverImplementation)
             throws Exception
     {
@@ -179,7 +179,7 @@ public class TestApiModuleBindingAnnotation
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "jetty")
+    @ValueSource(strings = {"jetty", "netty"})
     public void testDefaultAndAnnotatedHttpServersKeepQualifiedRegistrationsIndependent(String serverImplementation)
             throws Exception
     {
@@ -187,7 +187,7 @@ public class TestApiModuleBindingAnnotation
     }
 
     @ParameterizedTest
-    @ValueSource(strings = "jetty")
+    @ValueSource(strings = {"jetty", "netty"})
     public void testSameApiServiceClassCanBeRegisteredInMultipleAnnotatedServers(String serverImplementation)
             throws Exception
     {

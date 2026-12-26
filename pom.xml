@@ -60,6 +60,7 @@
         <module>http-server-spi</module>
         <module>jackson</module>
         <module>jaxrs</module>
+        <module>jaxrs-netty</module>
         <module>jaxrs-testing</module>
         <module>jmx</module>
         <module>jmx-http</module>
@@ -259,6 +260,12 @@
             <dependency>
                 <groupId>io.airlift</groupId>
                 <artifactId>jaxrs</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>jaxrs-netty</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

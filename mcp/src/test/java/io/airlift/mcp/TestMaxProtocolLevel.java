@@ -42,7 +42,7 @@ import static io.airlift.mcp.model.Protocol.PROTOCOL_MCP_2026_07_28;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMaxProtocolLevel
 {
     @Parameter
