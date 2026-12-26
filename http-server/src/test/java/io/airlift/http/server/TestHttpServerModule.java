@@ -95,6 +95,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.nio.file.Files.createTempDirectory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 import static org.mockito.Mockito.doThrow;
@@ -104,7 +105,7 @@ import static org.mockito.Mockito.mock;
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class TestHttpServerModule
 {
     @Parameter
@@ -415,6 +416,30 @@ public class TestHttpServerModule
         }
         finally {
             lifeCycleManager.stop();
+        }
+    }
+
+    @Test
+    public void testUnsupportedNettyConfigPropertiesFailStartup()
+    {
+        assumeTrue("netty".equals(serverImplementation));
+
+        for (String property : List.of("http-server.notify-remote-async-errors", "http-server.track-memory-allocations")) {
+            Bootstrap app = new Bootstrap(
+                    new HttpServerModule(),
+                    new TestingNodeModule(),
+                    new TracingModule("airlift.http-server", "1.0"),
+                    binder -> binder.bind(HttpHandler.class).to(DummyHandler.class))
+                    .setRequiredConfigurationProperties(Map.of(
+                            "http-server.implementation", "netty",
+                            "http-server.http.port", "0",
+                            "http-server.log.path", new File(tempDir, "http-request.log").getAbsolutePath(),
+                            property, "true"))
+                    .doNotInitializeLogging()
+                    .quiet();
+
+            assertThatThrownBy(app::initialize)
+                    .hasMessageContaining(property);
         }
     }
 

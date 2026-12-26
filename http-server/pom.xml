@@ -10,7 +10,7 @@
     <artifactId>http-server</artifactId>
     <packaging>jar</packaging>
     <name>http-server</name>
-    <description>Airlift - HTTP server (SPI with Jetty default)</description>
+    <description>Airlift - HTTP server (SPI with Jetty default; Netty opt-in)</description>
 
     <properties>
         <!-- allow mocking on JDK 23 -->
@@ -54,7 +54,19 @@
 
         <dependency>
             <groupId>io.airlift</groupId>
+            <artifactId>http-client-netty</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
             <artifactId>http-client-spi</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>http-server-netty</artifactId>
             <scope>test</scope>
         </dependency>
 
@@ -109,6 +121,12 @@
         <dependency>
             <groupId>io.airlift</groupId>
             <artifactId>zest</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-handler</artifactId>
             <scope>test</scope>
         </dependency>
 
@@ -220,6 +238,7 @@
                     <ignoredUnusedDeclaredDependencies>
                         <ignoredUnusedDeclaredDependency>io.airlift:http-server-spi</ignoredUnusedDeclaredDependency>
                         <ignoredUnusedDeclaredDependency>io.airlift:http-server-jetty</ignoredUnusedDeclaredDependency>
+                        <ignoredUnusedDeclaredDependency>io.airlift:http-server-netty</ignoredUnusedDeclaredDependency>
                         <ignoredUnusedDeclaredDependency>io.airlift:http-client-jetty</ignoredUnusedDeclaredDependency>
                     </ignoredUnusedDeclaredDependencies>
                     <ignoredNonTestScopedDependencies>
