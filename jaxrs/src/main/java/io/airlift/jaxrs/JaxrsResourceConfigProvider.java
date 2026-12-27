@@ -21,10 +21,11 @@ public class JaxrsResourceConfigProvider
 {
     private final Optional<Class<? extends Annotation>> qualifier;
     private Injector injector;
+    private volatile ResourceConfig resourceConfig;
 
     public JaxrsResourceConfigProvider(Optional<Class<? extends Annotation>> qualifier)
     {
-        this.qualifier = requireNonNull(qualifier, "resourcesQualifier is null");
+        this.qualifier = requireNonNull(qualifier, "qualifier is null");
     }
 
     @Inject
@@ -36,14 +37,23 @@ public class JaxrsResourceConfigProvider
     @Override
     public ResourceConfig get()
     {
-        Set<Object> singletons = injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {}));
-        return new JaxrsResourceConfig(singletons)
-                .setProperties(ImmutableMap.of(
-                        RESPONSE_SET_STATUS_OVER_SEND_ERROR, "true",
-                        // Jetty http server buffers output when writing which makes Jersey server-side buffering redundant.
-                        // For small responses, allocating 8KB buffer is wasteful. For large responses, Jetty will buffer
-                        // as needed. Having Content-Length for small responses is not critical as in the HTTP/2
-                        // Content-Length can be inferred from DATA frame length.
-                        OUTBOUND_CONTENT_LENGTH_BUFFER, "0"));
+        ResourceConfig cached = resourceConfig;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            cached = resourceConfig;
+            if (cached == null) {
+                Set<Object> singletons = injector.getInstance(qualifiedKey(qualifier, new TypeLiteral<>() {}));
+                cached = new JaxrsResourceConfig(singletons)
+                        .register(new JerseyHttpExchangeBinder())
+                        .register(RemoteAddressFeature.class)
+                        .setProperties(ImmutableMap.of(
+                                RESPONSE_SET_STATUS_OVER_SEND_ERROR, "true",
+                                OUTBOUND_CONTENT_LENGTH_BUFFER, "0"));
+                resourceConfig = cached;
+            }
+            return cached;
+        }
     }
 }

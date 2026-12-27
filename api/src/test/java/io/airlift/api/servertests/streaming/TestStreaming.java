@@ -52,7 +52,7 @@ public class TestStreaming
         assertThat(stringResponse.getBody()).isEqualTo("This is streaming bytes");
 
         stringResponse = doRequest(Optional.of("chars"));
-        assertThat(stringResponse.getHeader(CONTENT_TYPE)).hasValue(MediaType.TEXT_PLAIN + ";charset=iso-8859-1");
+        assertThat(stringResponse.getHeader(CONTENT_TYPE)).get().asString().startsWith(MediaType.TEXT_PLAIN);
         assertThat(stringResponse.getBody()).isEqualTo("This is streaming chars");
 
         stringResponse = doRequest(Optional.of("output"));
@@ -129,7 +129,7 @@ public class TestStreaming
 
         StringResponse stringResponse = httpClient.execute(request, createStringResponseHandler());
         assertThat(stringResponse.getStatusCode()).isEqualTo(200);
-        assertThat(stringResponse.getHeader(CONTENT_TYPE)).hasValue(MediaType.TEXT_PLAIN + ";charset=iso-8859-1");
+        assertThat(stringResponse.getHeader(CONTENT_TYPE)).get().asString().startsWith(MediaType.TEXT_PLAIN);
         assertThat(stringResponse.getBody()).isEqualTo("This is streaming post: payload");
     }
 

@@ -166,7 +166,7 @@ A browser should open with the MCP Inspector tool. Set the "Transport Type" to
 #### Tools
 
 - Parameters can be:
-    - `HttpServletRequest`
+    - `HttpRequest`
     - `McpRequestContext`
     - An Identity instance (via [McpIdentityMapper](src/main/java/io/airlift/mcp/McpIdentityMapper.java))
     - [CallToolRequest](src/main/java/io/airlift/mcp/model/CallToolRequest.java)
@@ -192,7 +192,7 @@ A browser should open with the MCP Inspector tool. Set the "Transport Type" to
 
 - Parameters can be:
     - `String` for the prompt arguments
-    - `HttpServletRequest`
+    - `HttpRequest`
     - An Identity instance (via [McpIdentityMapper](src/main/java/io/airlift/mcp/McpIdentityMapper.java))
     - [GetPromptRequest](src/main/java/io/airlift/mcp/model/GetPromptRequest.java)
 - Returns either:
@@ -203,7 +203,7 @@ A browser should open with the MCP Inspector tool. Set the "Transport Type" to
 #### Resources
 
 - Parameters can be:
-    - `HttpServletRequest`
+    - `HttpRequest`
     - `McpRequestContext`
     - An Identity instance (via [McpIdentityMapper](src/main/java/io/airlift/mcp/McpIdentityMapper.java))
     - [Resource](src/main/java/io/airlift/mcp/model/Resource.java) - the source resource being read
@@ -216,7 +216,7 @@ A browser should open with the MCP Inspector tool. Set the "Transport Type" to
 #### ResourceTemplates
 
 - Parameters can be:
-    - `HttpServletRequest`
+    - `HttpRequest`
     - `McpRequestContext`
     - An Identity instance (via [McpIdentityMapper](src/main/java/io/airlift/mcp/McpIdentityMapper.java))
     - [ResourceTemplate](src/main/java/io/airlift/mcp/model/ResourceTemplate.java) - the source resource template being read
@@ -230,7 +230,7 @@ A browser should open with the MCP Inspector tool. Set the "Transport Type" to
 #### Completions (for prompts and resource templates)
 
 - Parameters can be:
-    - `HttpServletRequest`
+    - `HttpRequest`
     - `McpRequestContext`
     - An Identity instance (via [McpIdentityMapper](src/main/java/io/airlift/mcp/McpIdentityMapper.java))
     - [CompleteArgument](src/main/java/io/airlift/mcp/model/CompleteRequest.java)

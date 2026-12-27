@@ -5,6 +5,8 @@ import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.Inject;
 import com.google.inject.name.Named;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.log.Logger;
 import io.airlift.mcp.McpClientException;
 import io.airlift.mcp.McpConfig;
@@ -42,8 +44,6 @@ import io.airlift.mcp.operations.legacy.sessions.SessionController;
 import io.airlift.mcp.operations.legacy.sessions.SessionId;
 import io.airlift.mcp.operations.legacy.sessions.SessionValueKey;
 import io.airlift.mcp.reflection.IconHelper;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import jakarta.ws.rs.WebApplicationException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -52,7 +52,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-import static io.airlift.http.server.tracing.TracingServletFilter.updateRequestSpan;
+import static io.airlift.http.server.tracing.TracingHttpFilter.updateRequestSpan;
 import static io.airlift.mcp.McpException.exception;
 import static io.airlift.mcp.McpModule.MCP_SERVER_ICONS;
 import static io.airlift.mcp.messages.MessageWriter.newResumableMessageWriter;
@@ -92,8 +92,6 @@ import static io.airlift.mcp.operations.legacy.sessions.SessionValueKey.ROOTS;
 import static io.airlift.mcp.operations.legacy.sessions.SessionValueKey.SENT_MESSAGES;
 import static io.airlift.mcp.operations.legacy.sessions.SessionValueKey.cancellationKey;
 import static io.airlift.mcp.operations.legacy.sessions.SessionValueKey.serverToClientResponseKey;
-import static jakarta.servlet.http.HttpServletResponse.SC_ACCEPTED;
-import static jakarta.servlet.http.HttpServletResponse.SC_METHOD_NOT_ALLOWED;
 import static jakarta.ws.rs.core.Response.Status.NOT_FOUND;
 import static java.util.Objects.requireNonNull;
 
@@ -148,7 +146,7 @@ public class LegacySessionOperations
     }
 
     @Override
-    public void handleRpcRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         String method = rpcRequest.method();
         Object requestId = rpcRequest.id();
@@ -189,7 +187,7 @@ public class LegacySessionOperations
     }
 
     @Override
-    public void handleRpcNotification(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
+    public void handleRpcNotification(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcRequest<?> rpcRequest)
     {
         setSessionSpan(request);
 
@@ -200,33 +198,33 @@ public class LegacySessionOperations
             default -> log.warn("Unknown MCP notification method: %s", rpcRequest.method());
         }
 
-        response.setStatus(SC_ACCEPTED);
+        response.setStatus(202);
     }
 
     @Override
-    public void handleRpcResponse(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
+    public void handleRpcResponse(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, JsonRpcResponse<?> rpcResponse)
     {
         setSessionSpan(request);
 
         sessionController.ifPresent(controller ->
                 controller.setSessionValue(requireSessionId(request), serverToClientResponseKey(rpcResponse.id()), rpcResponse));
 
-        response.setStatus(SC_ACCEPTED);
+        response.setStatus(202);
     }
 
     @Override
-    public void handleRcpDeleteRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRcpDeleteRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
         setSessionSpan(request);
 
         sessionController.ifPresentOrElse(controller -> {
             controller.deleteSession(requireSessionId(request));
-            response.setStatus(SC_ACCEPTED);
-        }, () -> response.setStatus(SC_METHOD_NOT_ALLOWED));
+            response.setStatus(202);
+        }, () -> response.setStatus(405));
     }
 
     @Override
-    public void handleRpcGetRequest(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated)
+    public void handleRpcGetRequest(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated)
     {
         setSessionSpan(request);
 
@@ -236,16 +234,16 @@ public class LegacySessionOperations
         }).orElse(false);
 
         if (!wasHandled) {
-            response.setStatus(SC_METHOD_NOT_ALLOWED);
+            response.setStatus(405);
         }
     }
 
-    static SessionId requireSessionId(HttpServletRequest request)
+    static SessionId requireSessionId(HttpRequest request)
     {
         return optionalSessionId(request).orElseThrow(() -> exception("Missing %s header in request".formatted(MCP_SESSION_ID)));
     }
 
-    static Optional<SessionId> optionalSessionId(HttpServletRequest request)
+    static Optional<SessionId> optionalSessionId(HttpRequest request)
     {
         return Optional.ofNullable(request.getHeader(MCP_SESSION_ID))
                 .map(SessionId::new);
@@ -330,7 +328,7 @@ public class LegacySessionOperations
         return ImmutableMap.of();
     }
 
-    private void handleRpcCancellation(HttpServletRequest request, CancelledNotification cancelledNotification)
+    private void handleRpcCancellation(HttpRequest request, CancelledNotification cancelledNotification)
     {
         sessionController.ifPresent(controller -> {
             SessionId sessionId = requireSessionId(request);
@@ -339,7 +337,7 @@ public class LegacySessionOperations
         });
     }
 
-    private void handleRpcRootsChanged(HttpServletRequest request)
+    private void handleRpcRootsChanged(HttpRequest request)
     {
         sessionController.ifPresent(controller -> {
             SessionId sessionId = requireSessionId(request);
@@ -368,7 +366,7 @@ public class LegacySessionOperations
     }
 
     @SuppressWarnings("BusyWait")
-    private void handleEventStreaming(HttpServletRequest request, HttpServletResponse response, McpIdentity.Authenticated<?> authenticated, SessionController sessionController)
+    private void handleEventStreaming(HttpRequest request, HttpResponse response, McpIdentity.Authenticated<?> authenticated, SessionController sessionController)
     {
         SessionId sessionId = requireSessionId(request);
 
@@ -436,7 +434,7 @@ public class LegacySessionOperations
         });
     }
 
-    private void validateSession(HttpServletRequest request, JsonRpcRequest<?> rpcRequest)
+    private void validateSession(HttpRequest request, JsonRpcRequest<?> rpcRequest)
     {
         if (!METHOD_INITIALIZE.equals(rpcRequest.method())) {
             sessionController.ifPresent(controller -> {
@@ -447,7 +445,7 @@ public class LegacySessionOperations
         }
     }
 
-    private void setSessionSpan(HttpServletRequest request)
+    private void setSessionSpan(HttpRequest request)
     {
         optionalSessionId(request)
                 .ifPresent(sessionId ->

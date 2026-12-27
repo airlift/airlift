@@ -1,7 +1,7 @@
 package io.airlift.api.binding;
 
 import io.airlift.api.ApiCancellation;
-import io.airlift.http.server.RequestCancellationServletFilter;
+import io.airlift.http.server.HttpRequest;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CompletableFuture;
@@ -19,7 +19,7 @@ public class TestRequestApiCancellation
     public void testRequestCancellationAttributeMatchesHttpServer()
     {
         assertThat(ApiCancellationValueParamProvider.REQUEST_CANCELLATION_ATTRIBUTE)
-                .isEqualTo(RequestCancellationServletFilter.REQUEST_CANCELLATION_ATTRIBUTE);
+                .isEqualTo(HttpRequest.REQUEST_CANCELLATION_ATTRIBUTE);
     }
 
     @Test

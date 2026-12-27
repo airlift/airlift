@@ -6,11 +6,11 @@ import com.google.inject.TypeLiteral;
 import com.google.inject.spi.Element;
 import com.google.inject.spi.Elements;
 import com.google.inject.spi.LinkedKeyBinding;
+import io.airlift.http.server.HttpFilter;
 import io.airlift.mcp.model.Protocol;
 import io.airlift.mcp.operations.Operations;
 import io.airlift.mcp.operations.OperationsSelector;
 import io.airlift.mcp.operations.legacy.LegacyOperations;
-import jakarta.servlet.Filter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -36,8 +36,8 @@ public class TestMcpModule
                 .withHttpServerBinding(ForTest.class)
                 .build());
 
-        assertThat(hasBinding(elements, Key.get(new TypeLiteral<Set<Filter>>() {}))).isFalse();
-        assertThat(hasBinding(elements, Key.get(new TypeLiteral<Set<Filter>>() {}, ForTest.class))).isTrue();
+        assertThat(hasBinding(elements, Key.get(new TypeLiteral<Set<HttpFilter>>() {}))).isFalse();
+        assertThat(hasBinding(elements, Key.get(new TypeLiteral<Set<HttpFilter>>() {}, ForTest.class))).isTrue();
     }
 
     @Test

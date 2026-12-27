@@ -14,7 +14,6 @@ import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriBuilder;
-import org.glassfish.jersey.server.ContainerRequest;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -80,13 +79,13 @@ class JaxrsMethodFilter
                 }));
             }
 
-            ModelDeprecation modelDeprecation = deprecations.get(resourceMethod.getInvocable().getDefinitionMethod());
+            ModelDeprecation modelDeprecation = deprecations.get(resourceMethod.handlingMethod());
             if (modelDeprecation != null) {
                 // see https://datatracker.ietf.org/doc/html/draft-dalal-deprecation-header-03
                 MultivaluedMap<String, Object> headers = responseContext.getHeaders();
                 headers.add("Deprecated", modelDeprecation.deprecationDate().map(instant -> instant.atOffset(ZoneOffset.UTC)).map(IMF_FIX_DATE_FORMATTER::format).orElse("true"));
                 modelDeprecation.newImplementation().ifPresent(link -> {
-                    String appliedLink = UriBuilder.fromUri(((ContainerRequest) requestContext.getRequest()).getBaseUri()).path(link).toTemplate();
+                    String appliedLink = UriBuilder.fromUri(requestContext.getUriInfo().getBaseUri()).path(link).toTemplate();
                     headers.add("Link", "<%s>; rel=\"successor-version\"".formatted(appliedLink));
                 });
             }
