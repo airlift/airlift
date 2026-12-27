@@ -18,6 +18,7 @@ package io.airlift.http.server;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.net.HostAndPort;
+import com.google.inject.Guice;
 import com.google.inject.Injector;
 import io.airlift.http.client.HeaderName;
 import io.airlift.http.client.HttpClient;
@@ -37,6 +38,8 @@ import io.airlift.node.NodeInfo;
 import io.airlift.testing.TempFile;
 import io.airlift.units.DataSize;
 import io.airlift.units.Duration;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
@@ -55,6 +58,7 @@ import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.weakref.jmx.testing.TestingMBeanServer;
 
+import javax.net.ssl.KeyManagerFactory;
 import javax.security.auth.x500.X500Principal;
 
 import java.io.EOFException;
@@ -110,13 +114,14 @@ import static java.util.Collections.list;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class TestHttpServerProvider
 {
     private static final HeaderName X_PROTOCOL_HEADER = HeaderName.of("X-Protocol");
@@ -769,6 +774,23 @@ public class TestHttpServerProvider
     }
 
     @Test
+    public void testInjectedSslContextDaysUntilCertificateExpiration()
+            throws Exception
+    {
+        assumeTrue("netty".equals(serverImplementation));
+        config.setImplementation("netty")
+                .setHttpEnabled(false)
+                .setHttpsEnabled(true);
+        httpServerInfo = createHttpServerInfo();
+
+        SslContext sslContext = createNettySslContextFromTestKeystore();
+        Injector injector = Guice.createInjector(binder -> binder.bind(SslContext.class).toInstance(sslContext));
+        createServer(new DummyHandler(), Optional.of(injector));
+
+        assertThat(server.getDaysUntilCertificateExpiration()).isNull();
+    }
+
+    @Test
     public void testKeystoreReloading()
             throws Exception
     {
@@ -931,6 +953,20 @@ public class TestHttpServerProvider
     private Optional<HttpsConfig> optionalHttpsConfig()
     {
         return config.isHttpsEnabled() ? Optional.of(this.httpsConfig) : Optional.empty();
+    }
+
+    private static SslContext createNettySslContextFromTestKeystore()
+            throws Exception
+    {
+        KeyStore keyStore = KeyStore.getInstance("JKS");
+        char[] password = "airlift".toCharArray();
+        try (InputStream inputStream = getResource("test.keystore").openStream()) {
+            keyStore.load(inputStream, password);
+        }
+
+        KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keyManagerFactory.init(keyStore, password);
+        return SslContextBuilder.forServer(keyManagerFactory).build();
     }
 
     private static void appendCertificate(File keyStoreFile, String alias)

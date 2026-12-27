@@ -56,7 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The client and server each only allowlist the {@code orderId} baggage key.
  */
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class TestBaggagePropagation
 {
     static {
