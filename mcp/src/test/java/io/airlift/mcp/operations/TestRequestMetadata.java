@@ -1,12 +1,12 @@
 package io.airlift.mcp.operations;
 
 import com.google.common.collect.ImmutableMap;
+import io.airlift.http.server.HttpRequest;
 import io.airlift.json.JsonMapperProvider;
 import io.airlift.mcp.McpException;
 import io.airlift.mcp.model.Implementation;
 import io.airlift.mcp.model.InitializeRequest.ClientCapabilities;
 import io.airlift.mcp.model.Meta;
-import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -42,7 +42,7 @@ public class TestRequestMetadata
                 .putAll(requiredMetadata())
                 .put(METADATA_CLIENT_INFO, ImmutableMap.of("name", "test client", "version", "1"))
                 .buildOrThrow());
-        HttpServletRequest request = request();
+        HttpRequest request = request();
 
         RequestMetadata requestMetadata = RequestMetadata.fromRequest(JSON_MAPPER, request, metadata, MCP_METHOD, STRICT);
 
@@ -54,7 +54,7 @@ public class TestRequestMetadata
     @Test
     public void testClientInfoAbsent()
     {
-        HttpServletRequest request = request();
+        HttpRequest request = request();
 
         RequestMetadata requestMetadata = RequestMetadata.fromRequest(JSON_MAPPER, request, metadata(requiredMetadata()), MCP_METHOD, STRICT);
 
@@ -67,7 +67,7 @@ public class TestRequestMetadata
     public void testClientCapabilitiesRemainRequired()
     {
         Meta<?> metadata = metadata(ImmutableMap.of(METADATA_PROTOCOL_VERSION, LATEST_PROTOCOL.value()));
-        HttpServletRequest request = request();
+        HttpRequest request = request();
 
         assertThatThrownBy(() -> RequestMetadata.fromRequest(JSON_MAPPER, request, metadata, MCP_METHOD, STRICT))
                 .isInstanceOfSatisfying(McpException.class, exception -> {
@@ -84,7 +84,7 @@ public class TestRequestMetadata
                 .putAll(requiredMetadata())
                 .put(METADATA_CLIENT_INFO, "invalid")
                 .buildOrThrow());
-        HttpServletRequest request = request();
+        HttpRequest request = request();
 
         assertThatThrownBy(() -> RequestMetadata.fromRequest(JSON_MAPPER, request, metadata, MCP_METHOD, STRICT))
                 .isInstanceOfSatisfying(McpException.class, exception -> {
@@ -99,7 +99,7 @@ public class TestRequestMetadata
     {
         Map<String, Object> values = new HashMap<>(requiredMetadata());
         values.put(METADATA_CLIENT_INFO, null);
-        HttpServletRequest request = request();
+        HttpRequest request = request();
 
         assertThatThrownBy(() -> RequestMetadata.fromRequest(JSON_MAPPER, request, metadata(values), MCP_METHOD, STRICT))
                 .isInstanceOfSatisfying(McpException.class, exception -> {
@@ -121,15 +121,15 @@ public class TestRequestMetadata
         return new TestMeta(Optional.of(values));
     }
 
-    private static HttpServletRequest request()
+    private static HttpRequest request()
     {
-        HttpServletRequest request = mock(HttpServletRequest.class);
+        HttpRequest request = mock(HttpRequest.class);
         when(request.getHeader(HEADER_PROTOCOL_VERSION)).thenReturn(LATEST_PROTOCOL.value());
         when(request.getHeader(HEADER_MCP_METHOD)).thenReturn(MCP_METHOD);
         return request;
     }
 
-    private static void verifyRequestInteractions(HttpServletRequest request)
+    private static void verifyRequestInteractions(HttpRequest request)
     {
         verify(request).getHeader(HEADER_PROTOCOL_VERSION);
         verify(request).getHeader(HEADER_MCP_METHOD);

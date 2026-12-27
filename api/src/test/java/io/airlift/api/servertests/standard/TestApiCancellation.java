@@ -10,8 +10,8 @@ import io.airlift.api.ServiceType;
 import io.airlift.api.binding.TestApiCancellationTriggerFilter;
 import io.airlift.api.servertests.ServerTestBase;
 import io.airlift.http.client.Request;
+import io.airlift.http.server.HttpFilter;
 import io.airlift.json.JsonCodec;
-import jakarta.servlet.Filter;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.UriBuilder;
 import org.junit.jupiter.api.AfterAll;
@@ -48,7 +48,7 @@ public class TestApiCancellation
         super(CancellableService.class,
                 builder -> builder.withCancellableRequestExecutor(CANCELLABLE_REQUEST_EXECUTOR),
                 binder -> {
-                    Multibinder.newSetBinder(binder, Filter.class).addBinding().to(TestApiCancellationTriggerFilter.class);
+                    Multibinder.newSetBinder(binder, HttpFilter.class).addBinding().to(TestApiCancellationTriggerFilter.class);
                     httpServerBinder(binder).withFeature(REQUEST_CANCELLATION);
                 });
     }

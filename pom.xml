@@ -51,9 +51,16 @@
         <module>discovery</module>
         <module>http-client</module>
         <module>http-client-generator</module>
+        <module>http-client-jetty</module>
+        <module>http-client-netty</module>
+        <module>http-client-spi</module>
         <module>http-server</module>
+        <module>http-server-jetty</module>
+        <module>http-server-netty</module>
+        <module>http-server-spi</module>
         <module>jackson</module>
         <module>jaxrs</module>
+        <module>jaxrs-netty</module>
         <module>jaxrs-testing</module>
         <module>jmx</module>
         <module>jmx-http</module>
@@ -100,10 +107,12 @@
         <project.build.targetJdk>25</project.build.targetJdk>
 
         <dep.brotli4j.version>1.24.0</dep.brotli4j.version>
+        <dep.zstd-jni.version>1.6.0-1</dep.zstd-jni.version>
         <dep.bouncycastle.version>1.87</dep.bouncycastle.version>
         <dep.mcp.sdk.version>2.2.1</dep.mcp.sdk.version>
         <dep.openapi-generator.version>7.28.0</dep.openapi-generator.version>
         <dep.jersey.version>4.0.3</dep.jersey.version>
+        <dep.netty.version>4.2.22.Final</dep.netty.version>
         <dep.jjwt.version>0.13.0</dep.jjwt.version>
         <dep.takari-plugin-testing.version>3.1.1</dep.takari-plugin-testing.version>
         <dep.swagger-parser.version>2.1.49</dep.swagger-parser.version>
@@ -112,11 +121,25 @@
     <dependencyManagement>
         <dependencies>
             <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${dep.netty.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <dependency>
                 <groupId>org.glassfish.jersey</groupId>
                 <artifactId>jersey-bom</artifactId>
                 <version>${dep.jersey.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <dependency>
+                <groupId>com.github.luben</groupId>
+                <artifactId>zstd-jni</artifactId>
+                <version>${dep.zstd-jni.version}</version>
             </dependency>
 
             <dependency>
@@ -181,7 +204,50 @@
 
             <dependency>
                 <groupId>io.airlift</groupId>
+                <artifactId>http-client-jetty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-netty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-spi</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-spi</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
                 <artifactId>http-server</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-server-jetty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-server-netty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-server-spi</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
@@ -194,6 +260,12 @@
             <dependency>
                 <groupId>io.airlift</groupId>
                 <artifactId>jaxrs</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>jaxrs-netty</artifactId>
                 <version>${project.version}</version>
             </dependency>
 

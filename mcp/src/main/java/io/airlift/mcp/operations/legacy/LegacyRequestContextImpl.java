@@ -2,6 +2,8 @@ package io.airlift.mcp.operations.legacy;
 
 import com.google.common.base.Stopwatch;
 import com.google.common.base.Suppliers;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.mcp.McpIdentity.Authenticated;
 import io.airlift.mcp.McpRequestContext;
 import io.airlift.mcp.messages.MessageWriter;
@@ -18,8 +20,6 @@ import io.airlift.mcp.operations.legacy.sessions.Session;
 import io.airlift.mcp.operations.legacy.sessions.SessionController;
 import io.airlift.mcp.operations.legacy.sessions.SessionId;
 import io.airlift.mcp.operations.legacy.sessions.SessionValueKey;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -49,8 +49,8 @@ class LegacyRequestContextImpl
 {
     private final JsonMapper jsonMapper;
     private final Optional<SessionController> sessionController;
-    private final HttpServletRequest request;
-    private final HttpServletResponse response;
+    private final HttpRequest request;
+    private final HttpResponse response;
     private final MessageWriter messageWriter;
     private final Optional<Object> progressToken;
     private final Supplier<LoggingLevel> loggingLevelSupplier;
@@ -60,8 +60,8 @@ class LegacyRequestContextImpl
     LegacyRequestContextImpl(
             JsonMapper jsonMapper,
             Optional<SessionController> sessionController,
-            HttpServletRequest request,
-            HttpServletResponse response,
+            HttpRequest request,
+            HttpResponse response,
             MessageWriter messageWriter,
             Authenticated<?> identity)
     {
@@ -76,7 +76,7 @@ class LegacyRequestContextImpl
                 identity);
     }
 
-    private static Supplier<LoggingLevel> buildLoggingLevelSupplier(Optional<SessionController> sessionController, HttpServletRequest request)
+    private static Supplier<LoggingLevel> buildLoggingLevelSupplier(Optional<SessionController> sessionController, HttpRequest request)
     {
         return Suppliers.memoize(() -> {
             SessionController localSessionController = sessionController.orElseThrow(() -> new IllegalStateException("Sessions not enabled"));
@@ -89,8 +89,8 @@ class LegacyRequestContextImpl
     private LegacyRequestContextImpl(
             JsonMapper jsonMapper,
             Optional<SessionController> sessionController,
-            HttpServletRequest request,
-            HttpServletResponse response,
+            HttpRequest request,
+            HttpResponse response,
             MessageWriter messageWriter,
             Optional<Object> progressToken,
             Supplier<LoggingLevel> loggingLevelSupplier,
@@ -120,7 +120,7 @@ class LegacyRequestContextImpl
                 .orElse(LAST_LEGACY_PROTOCOL);
     }
 
-    HttpServletResponse response()
+    HttpResponse response()
     {
         return response;
     }
@@ -137,7 +137,7 @@ class LegacyRequestContextImpl
     }
 
     @Override
-    public HttpServletRequest request()
+    public HttpRequest request()
     {
         return request;
     }

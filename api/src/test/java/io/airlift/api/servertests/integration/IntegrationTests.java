@@ -29,20 +29,23 @@ import io.airlift.http.client.HttpClientConfig;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StreamingResponse;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.json.JsonCodec;
 import io.airlift.json.JsonCodecFactory;
 import io.swagger.v3.parser.OpenAPIV3Parser;
 import io.swagger.v3.parser.core.models.SwaggerParseResult;
 import jakarta.ws.rs.core.UriBuilder;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
@@ -76,8 +79,13 @@ import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class IntegrationTests
 {
+    @Parameter
+    private String serverImplementation;
+
     private static final int RECORD_QTY = 1000;
     private static final String BASE_PATH = "public/api/v1";
     private static final String BASE_WIDGET_PATH = BASE_PATH + "/widget";
@@ -89,15 +97,18 @@ public class IntegrationTests
     private static final JsonCodec<StringResult> STRING_RESULT_CODEC = jsonCodec(StringResult.class);
     private static final JsonCodec<RecursiveDetail> RECURSIVE_DETAIL_CODEC = jsonCodec(RecursiveDetail.class);
 
-    private final Closer closer = Closer.create();
-    private final TestingServer testingServer;
-    private final JettyHttpClient httpClient = new JettyHttpClient("testing", new HttpClientConfig());
-    private final InternalController internalController;
-    private final JsonCodec<Detail> detailCodec;
+    private Closer closer;
+    private TestingServer testingServer;
+    private NettyHttpClient httpClient;
+    private InternalController internalController;
+    private JsonCodec<Detail> detailCodec;
 
-    public IntegrationTests()
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void setup()
     {
-        testingServer = new TestingServer(0);
+        closer = Closer.create();
+        httpClient = new NettyHttpClient("testing", new HttpClientConfig());
+        testingServer = new TestingServer(0, serverImplementation);
 
         closer.register(httpClient);
         closer.register(testingServer);
@@ -108,11 +119,7 @@ public class IntegrationTests
         JsonMapper jsonMapper = testingServer.injector().getInstance(JsonMapper.class);
         JsonCodecFactory jsonCodecFactory = new JsonCodecFactory(jsonMapper);
         detailCodec = jsonCodecFactory.jsonCodec(Detail.class);
-    }
 
-    @BeforeAll
-    public void setup()
-    {
         URI uri = UriBuilder.fromUri(testingServer.baseUri()).path(BASE_WIDGET_PATH).build();
         IntStream.range(0, RECORD_QTY)
                 .forEach(index -> {
@@ -123,11 +130,13 @@ public class IntegrationTests
                 });
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void shutdown()
             throws Exception
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @Test

@@ -31,8 +31,12 @@ import io.airlift.http.client.HttpUriBuilder;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
 import io.airlift.http.client.StringResponseHandler;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.server.HttpConfig;
+import io.airlift.http.server.HttpFilter;
+import io.airlift.http.server.HttpHandler;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.http.server.HttpServer.ClientCertificate;
 import io.airlift.http.server.HttpServerConfig;
 import io.airlift.http.server.HttpServerInfo;
@@ -42,25 +46,17 @@ import io.airlift.log.Logging;
 import io.airlift.node.NodeInfo;
 import io.airlift.node.testing.TestingNodeModule;
 import io.airlift.units.Duration;
-import jakarta.servlet.Filter;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.FilterConfig;
-import jakarta.servlet.Servlet;
-import jakarta.servlet.ServletConfig;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletResponse;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.eclipse.jetty.util.VirtualThreads;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.net.URI;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -75,16 +71,19 @@ import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static io.airlift.http.server.HttpServerBinder.httpServerBinder;
-import static io.airlift.http.server.ServerFeature.VIRTUAL_THREADS;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public abstract class AbstractTestTestingHttpServer
 {
+    @Parameter
+    private String serverImplementation;
+
     private final Set<ServerFeature> serverFeatures;
 
     AbstractTestTestingHttpServer(boolean enableVirtualThreads, boolean enableLegacyUriCompliance, boolean enableCaseSensitiveHeaderCache)
@@ -101,7 +100,6 @@ public abstract class AbstractTestTestingHttpServer
     {
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
 
     @Test
@@ -109,8 +107,8 @@ public abstract class AbstractTestTestingHttpServer
             throws Exception
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
-        TestingHttpServer server = createTestingHttpServer(serverFeatures, servlet);
+        DummyHandler handler = new DummyHandler();
+        TestingHttpServer server = createTestingHttpServer(serverFeatures, handler);
 
         try {
             server.start();
@@ -126,17 +124,17 @@ public abstract class AbstractTestTestingHttpServer
             throws Exception
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
-        TestingHttpServer server = createTestingHttpServer(serverFeatures, servlet);
+        DummyHandler handler = new DummyHandler();
+        TestingHttpServer server = createTestingHttpServer(serverFeatures, handler);
 
         try {
             server.start();
 
-            try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+            try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
                 StatusResponse response = client.execute(prepareGet().setUri(server.getBaseUrl()).build(), createStatusResponseHandler());
 
-                assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
-                assertThat(servlet.getCallCount()).isEqualTo(1);
+                assertThat(response.getStatusCode()).isEqualTo(200);
+                assertThat(handler.getCallCount()).isEqualTo(1);
             }
         }
         finally {
@@ -149,18 +147,18 @@ public abstract class AbstractTestTestingHttpServer
             throws Exception
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
+        DummyHandler handler = new DummyHandler();
         DummyFilter filter = new DummyFilter();
-        TestingHttpServer server = createTestingHttpServerWithFilter(serverFeatures, servlet, filter);
+        TestingHttpServer server = createTestingHttpServerWithFilter(serverFeatures, handler, filter);
 
         try {
             server.start();
 
-            try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+            try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
                 StatusResponse response = client.execute(prepareGet().setUri(server.getBaseUrl()).build(), createStatusResponseHandler());
 
-                assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
-                assertThat(servlet.getCallCount()).isEqualTo(1);
+                assertThat(response.getStatusCode()).isEqualTo(200);
+                assertThat(handler.getCallCount()).isEqualTo(1);
                 assertThat(filter.getCallCount()).isEqualTo(1);
             }
         }
@@ -173,16 +171,17 @@ public abstract class AbstractTestTestingHttpServer
     public void testGuiceInjectionWithoutFilters()
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
+        DummyHandler handler = new DummyHandler();
 
         Bootstrap app = new Bootstrap(
                 new TestingNodeModule(),
                 new TestingHttpServerModule(getClass().getName()),
                 binder -> {
-                    binder.bind(Servlet.class).toInstance(servlet);
+                    binder.bind(HttpHandler.class).toInstance(handler);
                 });
 
         Injector injector = app
+                .setRequiredConfigurationProperties(Map.of("http-server.implementation", serverImplementation))
                 .doNotInitializeLogging()
                 .quiet()
                 .initialize();
@@ -190,11 +189,11 @@ public abstract class AbstractTestTestingHttpServer
         LifeCycleManager lifeCycleManager = injector.getInstance(LifeCycleManager.class);
         TestingHttpServer server = injector.getInstance(TestingHttpServer.class);
 
-        try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+        try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
             StatusResponse response = client.execute(prepareGet().setUri(server.getBaseUrl()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
-            assertThat(servlet.getCallCount()).isEqualTo(1);
+            assertThat(response.getStatusCode()).isEqualTo(200);
+            assertThat(handler.getCallCount()).isEqualTo(1);
         }
         finally {
             lifeCycleManager.stop();
@@ -205,18 +204,19 @@ public abstract class AbstractTestTestingHttpServer
     public void testGuiceInjectionWithFilters()
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
+        DummyHandler handler = new DummyHandler();
         DummyFilter filter = new DummyFilter();
 
         Bootstrap app = new Bootstrap(
                 new TestingNodeModule(),
                 new TestingHttpServerModule(getClass().getName()),
                 binder -> {
-                    binder.bind(Servlet.class).toInstance(servlet);
-                    newSetBinder(binder, Filter.class).addBinding().toInstance(filter);
+                    binder.bind(HttpHandler.class).toInstance(handler);
+                    newSetBinder(binder, HttpFilter.class).addBinding().toInstance(filter);
                 });
 
         Injector injector = app
+                .setRequiredConfigurationProperties(Map.of("http-server.implementation", serverImplementation))
                 .doNotInitializeLogging()
                 .quiet()
                 .initialize();
@@ -224,11 +224,11 @@ public abstract class AbstractTestTestingHttpServer
         LifeCycleManager lifeCycleManager = injector.getInstance(LifeCycleManager.class);
         TestingHttpServer server = injector.getInstance(TestingHttpServer.class);
 
-        try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+        try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
             StatusResponse response = client.execute(prepareGet().setUri(server.getBaseUrl()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
-            assertThat(servlet.getCallCount()).isEqualTo(1);
+            assertThat(response.getStatusCode()).isEqualTo(200);
+            assertThat(handler.getCallCount()).isEqualTo(1);
             assertThat(filter.getCallCount()).isEqualTo(1);
         }
 
@@ -241,13 +241,13 @@ public abstract class AbstractTestTestingHttpServer
     public void testGuiceInjectionWithResources()
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
+        DummyHandler handler = new DummyHandler();
 
         Bootstrap app = new Bootstrap(
                 new TestingNodeModule(),
                 new TestingHttpServerModule(getClass().getName()),
                 binder -> {
-                    binder.bind(Servlet.class).toInstance(servlet);
+                    binder.bind(HttpHandler.class).toInstance(handler);
                     httpServerBinder(binder).bindResource("/", "webapp/user").withWelcomeFile("user-welcome.txt");
                     httpServerBinder(binder).bindResource("/", "webapp/user2");
                     httpServerBinder(binder).bindResource("path", "webapp/user").withWelcomeFile("user-welcome.txt");
@@ -256,6 +256,7 @@ public abstract class AbstractTestTestingHttpServer
                 });
 
         Injector injector = app
+                .setRequiredConfigurationProperties(Map.of("http-server.implementation", serverImplementation))
                 .doNotInitializeLogging()
                 .quiet()
                 .initialize();
@@ -263,7 +264,7 @@ public abstract class AbstractTestTestingHttpServer
         LifeCycleManager lifeCycleManager = injector.getInstance(LifeCycleManager.class);
         TestingHttpServer server = injector.getInstance(TestingHttpServer.class);
 
-        try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+        try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
             // test http resources
             URI uri = server.getBaseUrl();
             assertResource(uri, client, "", "welcome user!");
@@ -276,8 +277,8 @@ public abstract class AbstractTestTestingHttpServer
             assertResource(uri, client, "path/user.txt", "user");
             assertResource(uri, client, "path/user2.txt", "user2");
 
-            // verify that servlet did not receive resource requests
-            assertThat(servlet.getCallCount()).isEqualTo(0);
+            // verify that handler did not receive resource requests
+            assertThat(handler.getCallCount()).isEqualTo(0);
         }
         finally {
             lifeCycleManager.stop();
@@ -288,34 +289,35 @@ public abstract class AbstractTestTestingHttpServer
     public void testQualifiedGuiceInjectionWithFilters()
     {
         skipUnlessJdkHasVirtualThreads();
-        DummyServlet servlet = new DummyServlet();
+        DummyHandler handler = new DummyHandler();
         DummyFilter filter = new DummyFilter();
 
         Bootstrap app = new Bootstrap(
                 new TestingNodeModule(),
                 new TestingHttpServerModule(getClass().getName(), 0, TestServer.class, "test-server"),
                 binder -> {
-                    binder.bind(Key.get(Servlet.class, TestServer.class)).toInstance(servlet);
-                    newSetBinder(binder, Key.get(Filter.class, TestServer.class)).addBinding().toInstance(filter);
+                    binder.bind(Key.get(HttpHandler.class, TestServer.class)).toInstance(handler);
+                    newSetBinder(binder, Key.get(HttpFilter.class, TestServer.class)).addBinding().toInstance(filter);
                     httpServerBinder(binder, TestServer.class).withFeatures(serverFeatures);
                 });
 
         Injector injector = app
+                .setRequiredConfigurationProperties(Map.of("test-server.http-server.implementation", serverImplementation))
                 .doNotInitializeLogging()
                 .quiet()
                 .initialize();
 
-        assertThat(injector.getExistingBinding(Key.get(new TypeLiteral<Set<Filter>>() {}))).isNull();
-        assertThat(injector.getExistingBinding(Key.get(new TypeLiteral<Set<Filter>>() {}, TestServer.class))).isNotNull();
+        assertThat(injector.getExistingBinding(Key.get(new TypeLiteral<Set<HttpFilter>>() {}))).isNull();
+        assertThat(injector.getExistingBinding(Key.get(new TypeLiteral<Set<HttpFilter>>() {}, TestServer.class))).isNotNull();
 
         LifeCycleManager lifeCycleManager = injector.getInstance(LifeCycleManager.class);
         TestingHttpServer server = injector.getInstance(Key.get(TestingHttpServer.class, TestServer.class));
 
-        try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+        try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
             StatusResponse response = client.execute(prepareGet().setUri(server.getBaseUrl()).build(), createStatusResponseHandler());
 
-            assertThat(response.getStatusCode()).isEqualTo(HttpServletResponse.SC_OK);
-            assertThat(servlet.getCallCount()).isEqualTo(1);
+            assertThat(response.getStatusCode()).isEqualTo(200);
+            assertThat(handler.getCallCount()).isEqualTo(1);
             assertThat(filter.getCallCount()).isEqualTo(1);
         }
         finally {
@@ -328,8 +330,8 @@ public abstract class AbstractTestTestingHttpServer
     public void testHeaderCaseSensitivity()
             throws Exception
     {
-        DummyServlet servlet = new DummyServlet();
-        TestingHttpServer server = createTestingHttpServer(serverFeatures, servlet);
+        DummyHandler handler = new DummyHandler();
+        TestingHttpServer server = createTestingHttpServer(serverFeatures, handler);
 
         try {
             server.start();
@@ -337,7 +339,7 @@ public abstract class AbstractTestTestingHttpServer
             String contentType = "text/plain; charset=UTF-8";
             String finalContentType = "text/plain; charset=utf-8";
 
-            try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+            try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
                 // run a few times to prime the Jetty cache
                 for (int i = 0; i < 3; ++i) {
                     Request request = prepareGet()
@@ -349,8 +351,8 @@ public abstract class AbstractTestTestingHttpServer
             }
 
             String contentTypeHeader;
-            synchronized (servlet) {
-                contentTypeHeader = servlet.contentTypeHeader;
+            synchronized (handler) {
+                contentTypeHeader = handler.contentTypeHeader;
             }
             assertThat(contentTypeHeader).isEqualTo(finalContentType);
         }
@@ -363,12 +365,12 @@ public abstract class AbstractTestTestingHttpServer
     public void testForwardedHeaderIsRejected()
             throws Exception
     {
-        DummyServlet servlet = new DummyServlet();
-        TestingHttpServer server = createTestingHttpServer(serverFeatures, servlet);
+        DummyHandler handler = new DummyHandler();
+        TestingHttpServer server = createTestingHttpServer(serverFeatures, handler);
 
         try {
             server.start();
-            try (HttpClient client = new JettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
+            try (HttpClient client = new NettyHttpClient(new HttpClientConfig().setConnectTimeout(new Duration(1, SECONDS)))) {
                 Request request = prepareGet()
                         .setUri(server.getBaseUrl())
                         .setHeader(X_FORWARDED_FOR, "129.0.0.1")
@@ -387,9 +389,7 @@ public abstract class AbstractTestTestingHttpServer
 
     private void skipUnlessJdkHasVirtualThreads()
     {
-        if (serverFeatures.contains(VIRTUAL_THREADS) && !VirtualThreads.areSupported()) {
-            abort("Virtual threads are not supported");
-        }
+        // Virtual threads are standard on JDK 25
     }
 
     private static void assertResource(URI baseUri, HttpClient client, String path, String contents)
@@ -403,34 +403,31 @@ public abstract class AbstractTestTestingHttpServer
         assertThat(data.getBody().trim()).isEqualTo(contents);
     }
 
-    private static TestingHttpServer createTestingHttpServer(Set<ServerFeature> serverFeatures, DummyServlet servlet)
+    private TestingHttpServer createTestingHttpServer(Set<ServerFeature> serverFeatures, DummyHandler handler)
             throws IOException
     {
         NodeInfo nodeInfo = new NodeInfo("test");
-        HttpServerConfig config = new HttpServerConfig();
+        HttpServerConfig config = new HttpServerConfig().setImplementation(serverImplementation);
         HttpConfig httpConfig = new HttpConfig().setHttpPort(0);
         HttpServerInfo httpServerInfo = new HttpServerInfo(config, Optional.of(httpConfig), Optional.empty(), nodeInfo);
-        return new TestingHttpServer("testing", httpServerInfo, nodeInfo, config, servlet, serverFeatures);
+        return new TestingHttpServer("testing", httpServerInfo, nodeInfo, config, handler, serverFeatures);
     }
 
-    private static TestingHttpServer createTestingHttpServerWithFilter(Set<ServerFeature> serverFeatures, DummyServlet servlet, DummyFilter filter)
+    private TestingHttpServer createTestingHttpServerWithFilter(Set<ServerFeature> serverFeatures, DummyHandler handler, DummyFilter filter)
             throws IOException
     {
         NodeInfo nodeInfo = new NodeInfo("test");
-        HttpServerConfig config = new HttpServerConfig();
+        HttpServerConfig config = new HttpServerConfig().setImplementation(serverImplementation);
         HttpConfig httpConfig = new HttpConfig().setHttpPort(0);
         HttpServerInfo httpServerInfo = new HttpServerInfo(config, Optional.of(httpConfig), Optional.empty(), nodeInfo);
-        return new TestingHttpServer("testing", httpServerInfo, nodeInfo, config, Optional.of(httpConfig), Optional.empty(), servlet, ImmutableSet.of(filter), ImmutableSet.of(), serverFeatures, ClientCertificate.NONE);
+        return new TestingHttpServer("testing", httpServerInfo, nodeInfo, config, Optional.of(httpConfig), Optional.empty(), handler, ImmutableSet.of(filter), ImmutableSet.of(), serverFeatures, ClientCertificate.NONE);
     }
 
-    static class DummyServlet
-            extends HttpServlet
+    static class DummyHandler
+            implements HttpHandler
     {
         private int callCount;
         private String contentTypeHeader;
-
-        @Override
-        public synchronized void init(ServletConfig config) {}
 
         public synchronized int getCallCount()
         {
@@ -438,16 +435,16 @@ public abstract class AbstractTestTestingHttpServer
         }
 
         @Override
-        protected synchronized void doGet(HttpServletRequest req, HttpServletResponse resp)
+        public synchronized void handle(HttpRequest req, HttpResponse resp)
         {
             ++callCount;
-            resp.setStatus(HttpServletResponse.SC_OK);
+            resp.setStatus(200);
             contentTypeHeader = req.getHeader(HttpHeaders.CONTENT_TYPE);
         }
     }
 
     static class DummyFilter
-            implements Filter
+            implements HttpFilter
     {
         private final AtomicInteger callCount = new AtomicInteger();
 
@@ -457,18 +454,12 @@ public abstract class AbstractTestTestingHttpServer
         }
 
         @Override
-        public void init(FilterConfig filterConfig) {}
-
-        @Override
-        public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse, FilterChain filterChain)
-                throws IOException, ServletException
+        public void filter(HttpRequest request, HttpResponse response, HttpHandler next)
+                throws IOException
         {
             callCount.incrementAndGet();
-            filterChain.doFilter(servletRequest, servletResponse);
+            next.handle(request, response);
         }
-
-        @Override
-        public void destroy() {}
     }
 
     @Retention(RUNTIME)

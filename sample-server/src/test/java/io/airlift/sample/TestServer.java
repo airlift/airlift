@@ -24,7 +24,7 @@ import io.airlift.http.client.HttpClient;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StatusResponseHandler.StatusResponse;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
-import io.airlift.http.client.jetty.JettyHttpClient;
+import io.airlift.http.client.netty.NettyHttpClient;
 import io.airlift.http.server.testing.TestingHttpServer;
 import io.airlift.http.server.testing.TestingHttpServerModule;
 import io.airlift.jaxrs.JaxrsModule;
@@ -42,6 +42,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
+import static io.airlift.http.client.HeaderNames.ALLOW;
 import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.JsonResponseHandler.createJsonResponseHandler;
 import static io.airlift.http.client.Request.Builder.prepareDelete;
@@ -96,7 +97,7 @@ public class TestServer
         server = injector.getInstance(TestingHttpServer.class);
         store = injector.getInstance(PersonStore.class);
 
-        client = new JettyHttpClient();
+        client = new NettyHttpClient();
     }
 
     @AfterEach
@@ -235,8 +236,8 @@ public class TestServer
                 createStringResponseHandler());
 
         assertThat(response.getStatusCode()).isEqualTo(HTTP_OK);
-        assertThat(response.getHeader(CONTENT_TYPE)).hasValue("application/vnd.sun.wadl+xml");
-        assertThat(response.getBody()).startsWith("<?xml ").contains("<application ");
+        assertThat(response.getHeader(ALLOW)).isPresent();
+        assertThat(response.getHeader(ALLOW).orElseThrow()).contains("GET");
     }
 
     private URI uriFor(String path)

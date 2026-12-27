@@ -18,13 +18,13 @@ package io.airlift.jaxrs;
 import com.google.inject.Binder;
 import io.airlift.configuration.AbstractConfigurationAwareModule;
 import io.airlift.jaxrs.JsonParsingFeature.MappingEnabled;
+import io.airlift.jaxrs.spi.JaxrsBackendModuleProvider;
 import io.airlift.jaxrs.tracing.TracingDynamicFeature;
 import jakarta.annotation.Nullable;
-import jakarta.servlet.Servlet;
-import org.glassfish.jersey.server.ResourceConfig;
 
 import java.lang.annotation.Annotation;
 import java.util.Optional;
+import java.util.ServiceLoader;
 
 import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
@@ -50,17 +50,15 @@ public class JaxrsModule
     @Override
     protected void setup(Binder binder)
     {
-        binder.bind(qualifiedKey(qualifier, Servlet.class))
-                .toProvider(new JaxrsServletProvider(qualifier));
-        binder.bind(qualifiedKey(qualifier, ResourceConfig.class))
-                .toProvider(new JaxrsResourceConfigProvider(qualifier));
+        for (JaxrsBackendModuleProvider provider : ServiceLoader.load(JaxrsBackendModuleProvider.class, JaxrsBackendModuleProvider.class.getClassLoader())) {
+            provider.createModule(qualifier).ifPresent(this::install);
+        }
+
         newSetBinder(binder, qualifiedKey(qualifier, Object.class)).permitDuplicates();
 
         JaxrsBinder jaxrsBinder = jaxrsBinder(binder, qualifier);
         jaxrsBinder.bind(JaxRsJsonMapper.class);
-        jaxrsBinder.bind(UnflushedCloseInterceptor.class);
         jaxrsBinder.bind(JsonParsingFeature.class, new JsonParsingFeature.Provider(qualifier));
-        jaxrsBinder.bind(RemoteAddressFeature.class);
 
         newOptionalBinder(binder, qualifiedKey(qualifier, MappingEnabled.class))
                 .setDefault()

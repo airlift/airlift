@@ -15,10 +15,14 @@ import io.modelcontextprotocol.spec.McpSchema.ListPromptsResult;
 import io.modelcontextprotocol.spec.McpSchema.ListResourceTemplatesResult;
 import io.modelcontextprotocol.spec.McpSchema.ListResourcesResult;
 import io.modelcontextprotocol.spec.McpSchema.ListToolsResult;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -35,20 +39,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpPagination
 {
     public static final int PAGE_SIZE = 2;
 
-    private final Closer closer = Closer.create();
-    private final TestingClient client;
-    private final List<String> tools;
-    private final List<String> prompts;
-    private final List<String> resources;
-    private final List<String> resourcesTemplates;
+    @Parameter
+    private String serverImplementation;
 
-    public TestMcpPagination()
+    private Closer closer;
+    private TestingClient client;
+    private List<String> tools;
+    private List<String> prompts;
+    private List<String> resources;
+    private List<String> resourcesTemplates;
+
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void startServer()
     {
-        TestingServer testingServer = new TestingServer(ImmutableMap.of("mcp.page-size", Integer.toString(PAGE_SIZE)), Optional.empty(), builder -> builder
+        closer = Closer.create();
+        TestingServer testingServer = new TestingServer(serverImplementation, ImmutableMap.of("mcp.page-size", Integer.toString(PAGE_SIZE)), Optional.empty(), builder -> builder
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
                 .withAllInClass(TestingEndpoints.class)
                 .addIcon("google", binding -> binding.toInstance(new Icon("https://www.gstatic.com/images/branding/searchlogo/ico/favicon.ico")))
@@ -80,11 +91,13 @@ public class TestMcpPagination
                 .collect(toImmutableList());
     }
 
-    @AfterAll
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void shutdown()
             throws IOException
     {
-        closer.close();
+        if (closer != null) {
+            closer.close();
+        }
     }
 
     @AfterEach

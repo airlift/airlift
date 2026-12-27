@@ -13,14 +13,14 @@
     <description>Airlift - JAX-RS testing</description>
 
     <dependencies>
-
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
         </dependency>
+
         <dependency>
             <groupId>io.airlift</groupId>
-            <artifactId>http-client</artifactId>
+            <artifactId>http-client-spi</artifactId>
         </dependency>
 
         <dependency>

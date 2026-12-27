@@ -42,6 +42,18 @@
         </dependency>
         <dependency>
             <groupId>io.airlift</groupId>
+            <artifactId>http-client-jetty</artifactId>
+            <version>${dep.airlift.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>http-client-netty</artifactId>
+            <version>${dep.airlift.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.airlift</groupId>
             <artifactId>http-server</artifactId>
             <version>${dep.airlift.version}</version>
             <scope>test</scope>

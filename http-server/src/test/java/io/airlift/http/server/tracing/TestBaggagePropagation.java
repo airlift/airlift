@@ -8,6 +8,9 @@ import io.airlift.bootstrap.Bootstrap;
 import io.airlift.http.client.HeaderName;
 import io.airlift.http.client.HttpClient;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
+import io.airlift.http.server.HttpHandler;
+import io.airlift.http.server.HttpRequest;
+import io.airlift.http.server.HttpResponse;
 import io.airlift.http.server.HttpServer;
 import io.airlift.http.server.HttpServerInfo;
 import io.airlift.http.server.HttpServerModule;
@@ -23,12 +26,11 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
-import jakarta.servlet.Servlet;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.lang.annotation.Retention;
@@ -41,7 +43,6 @@ import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static io.airlift.http.client.HttpClientBinder.httpClientBinder;
 import static io.airlift.http.client.Request.Builder.prepareGet;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
-import static jakarta.servlet.http.HttpServletResponse.SC_OK;
 import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
@@ -54,13 +55,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * visible in the active context of the receiving (server) service.
  * The client and server each only allowlist the {@code orderId} baggage key.
  */
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestBaggagePropagation
 {
     static {
         Logging logging = Logging.initialize();
         logging.setLevel("io.airlift.http.server", Level.WARN);
-        logging.setLevel("org.eclipse.jetty", Level.ERROR);
     }
+
+    @Parameter
+    private String serverImplementation;
 
     @Test
     public void testBaggagePropagatesBetweenBootstrappedServices(@TempDir Path tempDir)
@@ -76,8 +81,9 @@ public class TestBaggagePropagation
                 new OpenTelemetryModule("server-service", "1.0"),
                 binder -> newSetBinder(binder, SpanProcessor.class).addBinding()
                         .toInstance(SimpleSpanProcessor.create(serverSpanExporter)),
-                binder -> binder.bind(Servlet.class).to(BaggageEchoServlet.class))
+                binder -> binder.bind(HttpHandler.class).to(BaggageEchoHandler.class))
                 .setRequiredConfigurationProperties(ImmutableMap.<String, String>builder()
+                        .put("http-server.implementation", serverImplementation)
                         .put("http-server.http.port", "0")
                         .put("http-server.log.path", tempDir.resolve("http-request.log").toString())
                         .put("otel.tracing.baggage.allowed-keys", "orderId")
@@ -118,7 +124,7 @@ public class TestBaggagePropagation
                         prepareGet().setUri(serverUri).build(),
                         createStringResponseHandler());
 
-                assertThat(response.getStatusCode()).isEqualTo(SC_OK);
+                assertThat(response.getStatusCode()).isEqualTo(200);
                 assertThat(response.getBody()).isEqualTo("42");
                 assertThat(response.getHeader(HeaderName.of("X-Secret"))).contains("<none>");
             }
@@ -134,18 +140,18 @@ public class TestBaggagePropagation
         }
     }
 
-    private static class BaggageEchoServlet
-            extends HttpServlet
+    private static class BaggageEchoHandler
+            implements HttpHandler
     {
         @Override
-        protected void doGet(HttpServletRequest request, HttpServletResponse response)
+        public void handle(HttpRequest request, HttpResponse response)
                 throws IOException
         {
             Baggage baggage = Baggage.fromContext(Context.current());
             String orderId = baggage.getEntryValue("orderId");
             String secret = baggage.getEntryValue("secret");
             response.setHeader("X-Secret", secret == null ? "<none>" : secret);
-            response.setStatus(SC_OK);
+            response.setStatus(200);
             response.getWriter().write(orderId == null ? "<none>" : orderId);
         }
     }

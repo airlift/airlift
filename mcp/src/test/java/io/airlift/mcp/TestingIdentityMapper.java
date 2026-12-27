@@ -2,7 +2,7 @@ package io.airlift.mcp;
 
 import com.google.common.collect.ImmutableList;
 import io.airlift.http.client.HeaderName;
-import jakarta.servlet.http.HttpServletRequest;
+import io.airlift.http.server.HttpRequest;
 
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static io.airlift.mcp.McpException.exception;
@@ -21,7 +21,7 @@ public class TestingIdentityMapper
     public static final HeaderName IDENTITY_HEADER = HeaderName.of("X-Testing-Identity");
 
     @Override
-    public McpIdentity map(HttpServletRequest request)
+    public McpIdentity map(HttpRequest request)
     {
         String authHeader = request.getHeader(IDENTITY_HEADER.toString());
         if (isNullOrEmpty(authHeader)) {

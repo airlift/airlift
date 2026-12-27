@@ -18,7 +18,7 @@ import static java.util.Objects.requireNonNull;
 public class RemoteAddressFeature
         implements Feature
 {
-    static final String REMOTE_ADDRESS_ATTRIBUTE = "io.airlift.jaxrs.remote-address";
+    public static final String REMOTE_ADDRESS_ATTRIBUTE = "io.airlift.jaxrs.remote-address";
 
     @Override
     public boolean configure(FeatureContext context)

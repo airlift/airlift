@@ -1,15 +1,15 @@
 package io.airlift.mcp.messages;
 
-import jakarta.servlet.http.HttpServletResponse;
+import io.airlift.http.server.HttpResponse;
 
 public interface MessageWriter
 {
-    static MessageWriter newMessageWriter(HttpServletResponse response)
+    static MessageWriter newMessageWriter(HttpResponse response)
     {
         return new MessageWriterImpl(response, false);
     }
 
-    static ResumableMessageWriter newResumableMessageWriter(HttpServletResponse response)
+    static ResumableMessageWriter newResumableMessageWriter(HttpResponse response)
     {
         return new MessageWriterImpl(response, true);
     }

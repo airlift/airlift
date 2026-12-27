@@ -35,6 +35,9 @@ import io.modelcontextprotocol.spec.McpSchema.ResourceReference;
 import io.modelcontextprotocol.spec.McpSchema.SubscribeRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.util.List;
@@ -49,8 +52,13 @@ import static io.modelcontextprotocol.spec.McpSchema.ErrorCodes.INVALID_PARAMS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpCapabilityFiltering
 {
+    @Parameter
+    private String serverImplementation;
+
     private final Closer closer = Closer.create();
 
     @AfterEach
@@ -65,6 +73,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server without filter to get the default 'allow all' filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder
@@ -111,6 +120,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server with role-based filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder
@@ -155,6 +165,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server with role-based filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder
@@ -199,6 +210,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server with role-based filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder
@@ -251,6 +263,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server with role-based filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder
@@ -295,6 +308,7 @@ public class TestMcpCapabilityFiltering
     {
         // Setup MCP server with role-based filter
         TestingServer testingServer = new TestingServer(
+                serverImplementation,
                 ImmutableMap.of(),
                 Optional.empty(),
                 builder -> builder

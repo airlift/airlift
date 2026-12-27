@@ -24,7 +24,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +38,7 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ matrix.java-version }}
       - name: Maven Install
-        run: ./mvnw install -B -V -DskipTests -Dair.check.skip-all
+        run: ./mvnw install -B -V -T 1C -DskipTests -Dair.check.skip-all
       - name: Maven Tests
         run: ./mvnw install -B -P ci
 

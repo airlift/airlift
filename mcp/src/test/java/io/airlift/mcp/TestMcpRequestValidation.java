@@ -5,9 +5,13 @@ import io.airlift.http.client.BodyGenerator;
 import io.airlift.http.client.Request;
 import io.airlift.http.client.StringResponseHandler.StringResponse;
 import io.airlift.http.server.HttpServerInfo;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.AfterParameterizedClassInvocation;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.util.Map;
@@ -29,17 +33,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.TestInstance.Lifecycle.PER_CLASS;
 
 @TestInstance(PER_CLASS)
+@ParameterizedClass
+@ValueSource(strings = {"jetty", "netty"})
 public class TestMcpRequestValidation
 {
     private static final String PING = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
     private static final int MAX_REQUEST_SIZE = 1000;
 
-    private final TestingServer server = createServer(ImmutableMap.of("mcp.max-request-size", MAX_REQUEST_SIZE + "B", "mcp.allowed-origins", "https://good.example.com"));
+    @Parameter
+    private String serverImplementation;
 
-    @AfterAll
+    private TestingServer server;
+
+    @BeforeParameterizedClassInvocation(injectArguments = false)
+    public void startServer()
+    {
+        server = createServer(ImmutableMap.of("mcp.max-request-size", MAX_REQUEST_SIZE + "B", "mcp.allowed-origins", "https://good.example.com"));
+    }
+
+    @AfterParameterizedClassInvocation(injectArguments = false)
     public void close()
     {
-        server.close();
+        if (server != null) {
+            server.close();
+        }
     }
 
     @Test
@@ -83,9 +100,9 @@ public class TestMcpRequestValidation
         }
     }
 
-    private static TestingServer createServer(Map<String, String> properties)
+    private TestingServer createServer(Map<String, String> properties)
     {
-        return new TestingServer(properties, Optional.empty(), builder -> builder
+        return new TestingServer(serverImplementation, properties, Optional.empty(), builder -> builder
                 .withIdentityMapper(TestingIdentity.class, binding -> binding.to(TestingIdentityMapper.class).in(SINGLETON))
                 .build());
     }
