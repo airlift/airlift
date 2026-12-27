@@ -23,7 +23,7 @@
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>http-client</artifactId>
+            <artifactId>http-client-spi</artifactId>
         </dependency>
 
         <dependency>
@@ -149,6 +149,12 @@
         <dependency>
             <groupId>${project.groupId}</groupId>
             <artifactId>bootstrap</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>http-client-jetty</artifactId>
             <scope>test</scope>
         </dependency>
 

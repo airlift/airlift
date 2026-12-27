@@ -51,6 +51,8 @@
         <module>discovery</module>
         <module>http-client</module>
         <module>http-client-generator</module>
+        <module>http-client-jetty</module>
+        <module>http-client-spi</module>
         <module>http-server</module>
         <module>jackson</module>
         <module>jaxrs</module>
@@ -177,6 +179,25 @@
                 <groupId>io.airlift</groupId>
                 <artifactId>http-client</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-jetty</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-spi</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>io.airlift</groupId>
+                <artifactId>http-client-spi</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
             </dependency>
 
             <dependency>
