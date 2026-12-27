@@ -80,7 +80,7 @@ import static org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD;
 @TestInstance(PER_CLASS)
 @Execution(SAME_THREAD)
 @ParameterizedClass
-@ValueSource(strings = "jetty")
+@ValueSource(strings = {"jetty", "netty"})
 public class IntegrationTests
 {
     @Parameter

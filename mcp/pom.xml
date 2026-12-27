@@ -171,7 +171,19 @@
 
         <dependency>
             <groupId>io.airlift</groupId>
+            <artifactId>http-server-netty</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
             <artifactId>jaxrs</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.airlift</groupId>
+            <artifactId>jaxrs-netty</artifactId>
             <scope>test</scope>
         </dependency>
 

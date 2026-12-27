@@ -134,6 +134,18 @@
 
         <dependency>
             <groupId>${project.groupId}</groupId>
+            <artifactId>http-server-netty</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>${project.groupId}</groupId>
+            <artifactId>jaxrs-netty</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>${project.groupId}</groupId>
             <artifactId>log-manager</artifactId>
             <scope>test</scope>
         </dependency>
