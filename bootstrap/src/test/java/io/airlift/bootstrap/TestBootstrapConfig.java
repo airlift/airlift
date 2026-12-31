@@ -28,7 +28,8 @@ public class TestBootstrapConfig
     public void testDefaults()
     {
         assertRecordedDefaults(recordDefaults(BootstrapConfig.class)
-                .setQuiet(null));
+                .setQuiet(null)
+                .setLogDefaultConfiguration(null));
     }
 
     @Test
@@ -36,10 +37,12 @@ public class TestBootstrapConfig
     {
         Map<String, String> properties = new ImmutableMap.Builder<String, String>()
                 .put("bootstrap.quiet", "false")
+                .put("bootstrap.log-default-configuration", "false")
                 .build();
 
         BootstrapConfig expected = new BootstrapConfig()
-                .setQuiet(false);
+                .setQuiet(false)
+                .setLogDefaultConfiguration(false);
 
         assertFullMapping(properties, expected);
     }

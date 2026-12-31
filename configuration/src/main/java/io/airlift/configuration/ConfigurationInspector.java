@@ -22,6 +22,8 @@ import com.google.inject.Key;
 import io.airlift.configuration.ConfigurationMetadata.AttributeMetadata;
 
 import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.SortedSet;
 
@@ -42,25 +44,79 @@ public class ConfigurationInspector
         return builder.build();
     }
 
-    private static String getValue(Method getter, Object instance, String defaultValue)
+    private record InspectedValue(Object value, String formattedValue, boolean valid) {}
+
+    private static InspectedValue inspectValue(Method getter, Object instance, String missingValue)
     {
         if (getter == null || instance == null) {
-            return defaultValue;
+            return new InspectedValue(null, missingValue, false);
         }
 
         try {
             Object value = getter.invoke(instance);
-            if (value == null) {
-                return "----";
-            }
-            if (value instanceof Optional) {
-                return ((Optional<?>) value).map(Object::toString).orElse("----");
-            }
-            return value.toString();
+            return new InspectedValue(value, formatValue(value), true);
         }
         catch (Throwable e) {
-            return "-- ERROR --";
+            return new InspectedValue(null, "-- ERROR --", false);
         }
+    }
+
+    private static String formatValue(Object value)
+    {
+        if (value == null) {
+            return "----";
+        }
+        if (value instanceof Optional<?> optional) {
+            return optional.map(Object::toString).orElse("----");
+        }
+        return value.toString();
+    }
+
+    private static boolean isSameValue(Object defaultValue, Object currentValue)
+    {
+        if (defaultValue instanceof Optional<?> optional) {
+            defaultValue = optional.orElse(null);
+        }
+        if (currentValue instanceof Optional<?> optional) {
+            currentValue = optional.orElse(null);
+        }
+        if (Objects.deepEquals(defaultValue, currentValue)) {
+            return true;
+        }
+        if (defaultValue == null || currentValue == null) {
+            return false;
+        }
+        if (!defaultValue.getClass().isArray()
+                && defaultValue.getClass() == currentValue.getClass()
+                && !overridesEquals(defaultValue.getClass())) {
+            return Objects.equals(defaultValue.toString(), currentValue.toString());
+        }
+        return false;
+    }
+
+    private static boolean overridesEquals(Class<?> clazz)
+    {
+        try {
+            return clazz.getMethod("equals", Object.class).getDeclaringClass() != Object.class;
+        }
+        catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    private static Optional<String> findConfiguredPropertyName(Map<String, String> properties, AttributeMetadata attribute, String prefix)
+    {
+        String propertyName = prefix + attribute.getInjectionPoint().getProperty();
+        if (properties.containsKey(propertyName)) {
+            return Optional.of(propertyName);
+        }
+        for (ConfigurationMetadata.InjectionPointMetaData legacy : attribute.getLegacyInjectionPoints()) {
+            String legacyPropertyName = prefix + legacy.getProperty();
+            if (properties.containsKey(legacyPropertyName)) {
+                return Optional.of(legacyPropertyName);
+            }
+        }
+        return Optional.empty();
     }
 
     public static class ConfigRecord<T>
@@ -102,8 +158,12 @@ public class ConfigurationInspector
                 String propertyName = prefix + attribute.getInjectionPoint().getProperty();
                 Method getter = attribute.getGetter();
 
-                String defaultValue = getValue(getter, defaults, "-- none --");
-                String currentValue = getValue(getter, instance, "-- n/a --");
+                InspectedValue defaultValue = inspectValue(getter, defaults, "-- none --");
+                InspectedValue currentValue = inspectValue(getter, instance, "-- n/a --");
+                boolean isDefault = defaultValue.valid()
+                        && currentValue.valid()
+                        && isSameValue(defaultValue.value(), currentValue.value());
+                Optional<String> configuredPropertyName = findConfiguredPropertyName(configurationFactory.getProperties(), attribute, prefix);
                 String description = attribute.getDescription();
                 if (description == null) {
                     description = "";
@@ -113,7 +173,15 @@ public class ConfigurationInspector
                     continue;
                 }
 
-                builder.add(new ConfigAttribute(attribute.getName(), propertyName, defaultValue, currentValue, description, attribute.isSecuritySensitive()));
+                builder.add(new ConfigAttribute(
+                        attribute.getName(),
+                        propertyName,
+                        defaultValue.formattedValue(),
+                        currentValue.formattedValue(),
+                        description,
+                        attribute.isSecuritySensitive(),
+                        isDefault,
+                        configuredPropertyName));
             }
             attributes = builder.build();
         }
@@ -177,16 +245,27 @@ public class ConfigurationInspector
         private final String defaultValue;
         private final String currentValue;
         private final String description;
+        private final boolean isDefault;
+        private final Optional<String> configuredPropertyName;
 
         // todo this class needs to be updated to include the concept of deprecated property names
 
-        private ConfigAttribute(String attributeName, String propertyName, String defaultValue, String currentValue, String description, boolean securitySensitive)
+        private ConfigAttribute(
+                String attributeName,
+                String propertyName,
+                String defaultValue,
+                String currentValue,
+                String description,
+                boolean securitySensitive,
+                boolean isDefault,
+                Optional<String> configuredPropertyName)
         {
             requireNonNull(attributeName, "attributeName");
             requireNonNull(propertyName, "propertyName");
             requireNonNull(defaultValue, "defaultValue");
             requireNonNull(currentValue, "currentValue");
             requireNonNull(description, "description");
+            requireNonNull(configuredPropertyName, "configuredPropertyName");
 
             this.attributeName = attributeName;
             this.propertyName = propertyName;
@@ -203,6 +282,8 @@ public class ConfigurationInspector
                 this.currentValue = currentValue;
             }
             this.description = description;
+            this.isDefault = isDefault;
+            this.configuredPropertyName = configuredPropertyName;
         }
 
         public String getAttributeName()
@@ -228,6 +309,16 @@ public class ConfigurationInspector
         public String getDescription()
         {
             return description;
+        }
+
+        public boolean isDefault()
+        {
+            return isDefault;
+        }
+
+        public Optional<String> getConfiguredPropertyName()
+        {
+            return configuredPropertyName;
         }
 
         @Override
