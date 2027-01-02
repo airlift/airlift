@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static io.airlift.api.internals.Strings.camelCase;
@@ -24,6 +25,7 @@ import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
 import static io.airlift.http.client.HttpStatus.BAD_REQUEST;
 import static io.airlift.http.client.HttpStatus.NOT_FOUND;
 import static io.airlift.http.client.HttpStatus.NO_CONTENT;
+import static io.airlift.http.client.HttpStatus.OK;
 import static io.airlift.http.client.HttpStatus.SERVICE_UNAVAILABLE;
 import static io.airlift.http.client.JsonBodyGenerator.jsonBodyGenerator;
 import static io.airlift.http.client.JsonResponseHandler.createJsonResponseHandler;
@@ -33,6 +35,7 @@ import static io.airlift.http.client.Request.Builder.preparePut;
 import static io.airlift.http.client.StaticBodyGenerator.createStaticBodyGenerator;
 import static io.airlift.http.client.StatusResponseHandler.createStatusResponseHandler;
 import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
+import static io.airlift.jaxrs.JaxrsBinder.jaxrsBinder;
 import static io.airlift.json.JsonCodec.jsonCodec;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,7 +54,9 @@ public class TestApiMethods
 
     public TestApiMethods()
     {
-        super(StandardService.class, builder -> builder.addIdLookupBinding(LookupId.class, binding -> binding.to(LookupHandler.class)));
+        super(StandardService.class,
+                builder -> builder.addIdLookupBinding(LookupId.class, binding -> binding.to(LookupHandler.class)),
+                binder -> jaxrsBinder(binder).bind(PlainResource.class));
 
         // we need to use the injected object mapper which has all the Poly resource modules
         JsonCodecFactory jsonCodecFactory = new JsonCodecFactory(jsonMapper);
@@ -98,6 +103,63 @@ public class TestApiMethods
         StringResponse response = httpClient.execute(request, createStringResponseHandler());
         assertThat(response.getStatusCode()).isEqualTo(400);
         assertThat(response.getBody()).contains("Unrecognized token 'this': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')");
+    }
+
+    @Test
+    public void testUpdateWithMissingBody()
+    {
+        URI uri = UriBuilder.fromUri(baseUri).path("public/api/v1/thing/{thingId}").build(new ThingId("12345"));
+        Request withoutBody = preparePut().setUri(uri).build();
+        Request withEmptyBody = preparePut()
+                .setUri(uri)
+                .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
+                .setBodyGenerator(createStaticBodyGenerator("", UTF_8))
+                .build();
+        Request withNullBody = preparePut()
+                .setUri(uri)
+                .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
+                .setBodyGenerator(createStaticBodyGenerator("null", UTF_8))
+                .build();
+        for (Request request : List.of(withoutBody, withEmptyBody, withNullBody)) {
+            StringResponse response = httpClient.execute(request, createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(BAD_REQUEST.code());
+            assertThat(response.getBody()).contains("Missing request body");
+        }
+    }
+
+    @Test
+    public void testCreateWithMissingBody()
+    {
+        URI voidUri = UriBuilder.fromUri(baseUri).path("public/api/v1/thing:void").build();
+        URI optionalUri = UriBuilder.fromUri(baseUri).path("public/api/v1/thing:optional").build();
+        Request withoutBody = preparePost().setUri(voidUri).build();
+        Request withNullOptionalBody = preparePost()
+                .setUri(optionalUri)
+                .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
+                .setBodyGenerator(createStaticBodyGenerator("null", UTF_8))
+                .build();
+        for (Request request : List.of(withoutBody, withNullOptionalBody)) {
+            StringResponse response = httpClient.execute(request, createStringResponseHandler());
+            assertThat(response.getStatusCode()).isEqualTo(BAD_REQUEST.code());
+            assertThat(response.getBody()).contains("Missing request body");
+        }
+
+        Request withOptionalBody = preparePost()
+                .setUri(optionalUri)
+                .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
+                .setBodyGenerator(jsonBodyGenerator(NEW_THING_JSON_CODEC, new NewThing("hey", 101, Optional.of("code"))))
+                .build();
+        StatusResponse response = httpClient.execute(withOptionalBody, createStatusResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(NO_CONTENT.code());
+    }
+
+    @Test
+    public void testPlainResourceWithMissingBody()
+    {
+        URI uri = UriBuilder.fromUri(baseUri).path("plain").build();
+        StringResponse response = httpClient.execute(preparePost().setUri(uri).build(), createStringResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(OK.code());
+        assertThat(response.getBody()).isEqualTo("null");
     }
 
     @Test

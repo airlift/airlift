@@ -6,13 +6,16 @@ import io.airlift.api.ApiGet;
 import io.airlift.api.ApiParameter;
 import io.airlift.api.ApiResourceVersion;
 import io.airlift.api.ApiService;
+import io.airlift.api.ApiUpdate;
 import io.airlift.api.ServiceType;
 import io.airlift.api.binding.TestApiCancellationTriggerFilter;
 import io.airlift.api.servertests.ServerTestBase;
 import io.airlift.http.client.Request;
+import io.airlift.http.client.StringResponseHandler.StringResponse;
 import io.airlift.json.JsonCodec;
 import jakarta.servlet.Filter;
 import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.UriBuilder;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -26,8 +29,12 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.airlift.http.client.HeaderNames.CONTENT_TYPE;
+import static io.airlift.http.client.JsonBodyGenerator.jsonBodyGenerator;
 import static io.airlift.http.client.JsonResponseHandler.createJsonResponseHandler;
 import static io.airlift.http.client.Request.Builder.prepareGet;
+import static io.airlift.http.client.Request.Builder.preparePut;
+import static io.airlift.http.client.StringResponseHandler.createStringResponseHandler;
 import static io.airlift.http.server.HttpServerBinder.httpServerBinder;
 import static io.airlift.http.server.ServerFeature.REQUEST_CANCELLATION;
 import static io.airlift.json.JsonCodec.jsonCodec;
@@ -92,6 +99,23 @@ public class TestApiCancellation
         }
     }
 
+    @Test
+    public void testCancellableApiWithRequestBody()
+    {
+        URI uri = UriBuilder.fromUri(baseUri).path("public/api/v1/thing/12345").build();
+        Request request = preparePut()
+                .setUri(uri)
+                .setHeader(CONTENT_TYPE, MediaType.APPLICATION_JSON)
+                .setBodyGenerator(jsonBodyGenerator(THING_JSON_CODEC, new Thing(new ApiResourceVersion(1), new ThingId("12345"), "name", 1, Optional.empty())))
+                .build();
+        Thing thing = httpClient.execute(request, createJsonResponseHandler(THING_JSON_CODEC));
+        assertThat(thing.name()).isEqualTo(CANCELLABLE_REQUEST_THREAD_NAME);
+
+        StringResponse response = httpClient.execute(preparePut().setUri(uri).build(), createStringResponseHandler());
+        assertThat(response.getStatusCode()).isEqualTo(400);
+        assertThat(response.getBody()).contains("Missing request body");
+    }
+
     @SuppressWarnings("unused")
     @ApiService(type = ServiceType.class, name = "cancellable", description = "Cancellable API test")
     public static class CancellableService
@@ -104,6 +128,12 @@ public class TestApiCancellation
                 cancellation.onCancel(CANCELLATION_LISTENER_EXECUTOR, () -> listenerThread.complete(Thread.currentThread().getName()));
             }
             return new Thing(new ApiResourceVersion(1), thingId, Thread.currentThread().getName(), cancellation.isCancelled() ? 1 : 0, Optional.empty());
+        }
+
+        @ApiUpdate(description = "Update cancellable thing")
+        public Thing updateThing(@ApiParameter ThingId thingId, @Context ApiCancellation cancellation, Thing thing)
+        {
+            return new Thing(new ApiResourceVersion(1), thingId, Thread.currentThread().getName(), thing.qty(), Optional.empty());
         }
     }
 

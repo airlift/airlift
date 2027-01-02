@@ -4,6 +4,7 @@ import com.google.inject.Inject;
 import io.airlift.api.ApiPatch;
 import tools.jackson.core.JsonParser;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
@@ -28,15 +29,25 @@ public class PatchFieldsBuilder
 
     public <T> ApiPatch<T> buildPatchFields(InputStream entityStream)
     {
+        JsonNode node;
         // Do not close underlying stream after mapping
-        try (JsonParser jsonParser = jsonMapper.reader().without(AUTO_CLOSE_SOURCE).createParser(entityStream)) {
-            Map<String, Function<Type, Object>> fields = new LinkedHashMap<>();
-            buildFields(jsonParser.readValueAsTree(), fields);
-            return new ApiPatch<>(fields);
+        ObjectReader reader = jsonMapper.reader().without(AUTO_CLOSE_SOURCE);
+        try (JsonParser jsonParser = reader.createParser(entityStream)) {
+            node = reader.readTree(jsonParser);
         }
         catch (Exception e) {
             return JaxrsMapper.mapException(e);
         }
+        if ((node == null) || node.isNull()) {
+            throw badRequest("Missing request body");
+        }
+        if (!node.isObject()) {
+            throw badRequest("Request body must be a JSON object");
+        }
+
+        Map<String, Function<Type, Object>> fields = new LinkedHashMap<>();
+        buildFields(node, fields);
+        return new ApiPatch<>(fields);
     }
 
     private void buildFields(JsonNode node, Map<String, Function<Type, Object>> fields)
