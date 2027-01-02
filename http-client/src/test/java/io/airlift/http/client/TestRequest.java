@@ -43,6 +43,9 @@ public class TestRequest
                 .addEquivalentGroup(
                         preparePut().setUri(createUriA()).addHeaders(createHeadersA()).setFollowRedirects(false).build())
                 .addEquivalentGroup(
+                        prepareGet().setUri(createUriA()).addHeaders(createHeadersA()).setCredentialHeader(HeaderName.of("foo"), "bar").build(),
+                        prepareGet().setUri(createUriA()).addHeaders(createHeadersA()).setCredentialHeader(HeaderName.of("foo"), "bar").build())
+                .addEquivalentGroup(
                         prepareGet().setUri(createUriA()).addHeaders(createHeadersA()).setBodyGenerator(bodyGenerator).build(),
                         prepareGet().setUri(createUriA()).addHeaders(createHeadersA()).setBodyGenerator(bodyGenerator).build())
                 .addEquivalentGroup(

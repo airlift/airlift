@@ -242,6 +242,7 @@ public class AirliftHttpClientCodegen
         additionalProperties.put("x_has_auth_methods", !schemes.isEmpty());
         additionalProperties.put("x_has_bearer_schemes", schemes.stream().anyMatch(scheme -> Boolean.TRUE.equals(scheme.get("isBearer"))));
         additionalProperties.put("x_has_basic_schemes", schemes.stream().anyMatch(scheme -> Boolean.TRUE.equals(scheme.get("isBasic"))));
+        additionalProperties.put("x_has_header_api_key_schemes", schemes.stream().anyMatch(scheme -> Boolean.TRUE.equals(scheme.get("isHeaderApiKey"))));
         // Basic and header API key credentials are applied to the request by the credentials class itself
         additionalProperties.put("x_has_header_schemes", schemes.stream().anyMatch(scheme -> !Boolean.TRUE.equals(scheme.get("isBearer"))));
         if (!schemes.isEmpty()) {

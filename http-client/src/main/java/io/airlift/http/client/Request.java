@@ -16,6 +16,7 @@
 package io.airlift.http.client;
 
 import com.google.common.collect.ArrayListMultimap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.collect.MultimapBuilder;
@@ -25,9 +26,11 @@ import io.airlift.units.Duration;
 import io.opentelemetry.api.trace.SpanBuilder;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import static com.google.common.base.MoreObjects.toStringHelper;
 import static com.google.common.base.Preconditions.checkArgument;
@@ -41,6 +44,7 @@ public final class Request
     private final URI uri;
     private final String method;
     private final ListMultimap<HeaderName, String> headers = MultimapBuilder.hashKeys().arrayListValues().build();
+    private final Set<HeaderName> credentialHeaders;
     private final Optional<Duration> requestTimeout;
     private final Optional<Duration> idleTimeout;
     private final BodyGenerator bodyGenerator;
@@ -53,6 +57,7 @@ public final class Request
             URI uri,
             String method,
             ListMultimap<HeaderName, String> headers,
+            Set<HeaderName> credentialHeaders,
             Optional<Duration> requestTimeout,
             Optional<Duration> idleTimeout,
             BodyGenerator bodyGenerator,
@@ -71,6 +76,7 @@ public final class Request
         this.uri = validateUri(uri);
         this.method = method.toUpperCase(ENGLISH);
         this.headers.putAll(headers);
+        this.credentialHeaders = ImmutableSet.copyOf(credentialHeaders);
         this.requestTimeout = requireNonNull(requestTimeout, "requestTimeout is null");
         this.idleTimeout = requireNonNull(idleTimeout, "idleTimeout is null");
         this.bodyGenerator = bodyGenerator;
@@ -122,6 +128,11 @@ public final class Request
         return headers;
     }
 
+    public Set<HeaderName> getCredentialHeaders()
+    {
+        return credentialHeaders;
+    }
+
     public Optional<Duration> getRequestTimeout()
     {
         return requestTimeout;
@@ -160,6 +171,7 @@ public final class Request
                 .add("uri", sanitizeUri(uri))
                 .add("method", method)
                 .add("headers", headers.keySet())
+                .add("credentialHeaders", credentialHeaders)
                 .add("timeout", requestTimeout.orElse(null))
                 .add("idleTimeout", idleTimeout.orElse(null))
                 .add("maxResponseContentLength", maxResponseContentLength)
@@ -179,6 +191,7 @@ public final class Request
                 Objects.equals(uri, r.uri) &&
                 Objects.equals(method, r.method) &&
                 Objects.equals(headers, r.headers) &&
+                Objects.equals(credentialHeaders, r.credentialHeaders) &&
                 Objects.equals(requestTimeout, r.requestTimeout) &&
                 Objects.equals(idleTimeout, r.idleTimeout) &&
                 Objects.equals(maxResponseContentLength, r.maxResponseContentLength) &&
@@ -195,6 +208,7 @@ public final class Request
                 uri,
                 method,
                 headers,
+                credentialHeaders,
                 requestTimeout,
                 idleTimeout,
                 maxResponseContentLength,
@@ -259,6 +273,7 @@ public final class Request
             request.getRequestTimeout().ifPresent(builder::setRequestTimeout);
             request.getIdleTimeout().ifPresent(builder::setIdleTimeout);
             request.getMaxResponseContentLength().ifPresent(builder::setMaxResponseContentLength);
+            builder.credentialHeaders.addAll(request.getCredentialHeaders());
 
             return builder;
         }
@@ -266,6 +281,7 @@ public final class Request
         private URI uri;
         private String method;
         private final ListMultimap<HeaderName, String> headers = ArrayListMultimap.create();
+        private final Set<HeaderName> credentialHeaders = new HashSet<>();
         private BodyGenerator bodyGenerator;
         private SpanBuilder spanBuilder;
         private Optional<HttpVersion> version = Optional.empty();
@@ -324,6 +340,20 @@ public final class Request
         public Builder addHeader(HeaderName name, String value)
         {
             this.headers.put(name, value);
+            return this;
+        }
+
+        /**
+         * Sets a header that carries a credential, such as an API key. When {@code JettyHttpClient} follows
+         * a redirect, it compares the redirect target with the request it replaces and sends the header again
+         * only if both have the same scheme, host and port. Once a redirect changes the origin, the header stays
+         * dropped for the rest of the redirect chain, even if a later redirect returns to the original origin.
+         */
+        @CanIgnoreReturnValue
+        public Builder setCredentialHeader(HeaderName name, String value)
+        {
+            setHeader(name, value);
+            credentialHeaders.add(name);
             return this;
         }
 
@@ -400,6 +430,7 @@ public final class Request
                     uri,
                     method,
                     headers,
+                    credentialHeaders,
                     requestTimeout,
                     idleTimeout,
                     bodyGenerator,

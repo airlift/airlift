@@ -17,6 +17,9 @@ import com.google.inject.Injector;
 import com.google.inject.Module;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ListMultimap;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 import io.airlift.api.binding.ApiModule;
 import io.airlift.bootstrap.Bootstrap;
 import io.airlift.bootstrap.LifeCycleManager;
@@ -67,11 +70,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.ConnectException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -707,6 +714,9 @@ class GeneratedClientRuntimeTest
         assertThat(request.getHeader(AUTHORIZATION)).isEqualTo("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
         assertThat(request.getHeader(HeaderName.of("X-Service-Key"))).isEqualTo("api-key-secret");
 
+        assertThat(request.getCredentialHeaders()).containsExactly(HeaderName.of("X-Service-Key"));
+        assertThat(request.isFollowRedirects()).isTrue();
+
         assertThat(credentials.toString())
                 .isEqualTo("ApiCredentials{schemes=[serviceBasic, serviceKey, serviceBearer]}")
                 .doesNotContain("Aladdin", "open sesame", "api-key-secret", "bearer-secret");
@@ -716,6 +726,61 @@ class GeneratedClientRuntimeTest
         assertThatThrownBy(() -> ApiCredentials.builder().withServiceBasic("user:name", "secret"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("Illegal character ':' found in username");
+    }
+
+    @Test
+    void testHeaderApiKeyIsNotSentToCrossOriginRedirectTarget()
+            throws IOException
+    {
+        List<List<String>> redirectTargetApiKeys = new CopyOnWriteArrayList<>();
+        HttpServer redirectTarget = startLocalServer(exchange -> {
+            redirectTargetApiKeys.add(serviceKeys(exchange));
+            sendNamedStatus(exchange, "redirected");
+        });
+        try {
+            List<List<String>> originApiKeys = new CopyOnWriteArrayList<>();
+            HttpServer origin = startLocalServer(exchange -> {
+                originApiKeys.add(serviceKeys(exchange));
+                sendRedirect(exchange, localUri(redirectTarget).resolve("/").toString());
+            });
+            try {
+                NamedAuthenticationServiceClient client = new NamedAuthenticationServiceClient(httpClient, localUri(origin), basicAndServiceKeyCredentials(), RetryPolicy.disabled());
+
+                assertThat(client.combined()).isEqualTo(new NamedStatus("redirected"));
+                assertThat(originApiKeys).containsExactly(List.of("header-secret"));
+                assertThat(redirectTargetApiKeys).containsExactly(List.of());
+            }
+            finally {
+                origin.stop(0);
+            }
+        }
+        finally {
+            redirectTarget.stop(0);
+        }
+    }
+
+    @Test
+    void testHeaderApiKeyIsSentToSameOriginRedirectTarget()
+            throws IOException
+    {
+        List<List<String>> redirectTargetApiKeys = new CopyOnWriteArrayList<>();
+        HttpServer server = startLocalServer(exchange -> {
+            if (!exchange.getRequestURI().getPath().equals("/redirected")) {
+                sendRedirect(exchange, "/redirected");
+                return;
+            }
+            redirectTargetApiKeys.add(serviceKeys(exchange));
+            sendNamedStatus(exchange, "redirected");
+        });
+        try {
+            NamedAuthenticationServiceClient client = new NamedAuthenticationServiceClient(httpClient, localUri(server), basicAndServiceKeyCredentials(), RetryPolicy.disabled());
+
+            assertThat(client.combined()).isEqualTo(new NamedStatus("redirected"));
+            assertThat(redirectTargetApiKeys).containsExactly(List.of("header-secret"));
+        }
+        finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -923,6 +988,51 @@ class GeneratedClientRuntimeTest
                         assertThat(exception.getError()).isEmpty();
                     });
         }
+    }
+
+    private static HttpServer startLocalServer(HttpHandler handler)
+            throws IOException
+    {
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", handler);
+        server.start();
+        return server;
+    }
+
+    private static URI localUri(HttpServer server)
+    {
+        return URI.create("http://localhost:" + server.getAddress().getPort());
+    }
+
+    private static ApiCredentials basicAndServiceKeyCredentials()
+    {
+        return ApiCredentials.builder()
+                .withServiceBasic("client", "secret")
+                .withServiceKey("header-secret")
+                .build();
+    }
+
+    private static List<String> serviceKeys(HttpExchange exchange)
+    {
+        return Optional.ofNullable(exchange.getRequestHeaders().get("X-Service-Key")).orElse(List.of());
+    }
+
+    private static void sendRedirect(HttpExchange exchange, String location)
+            throws IOException
+    {
+        exchange.getResponseHeaders().set("Location", location);
+        exchange.sendResponseHeaders(307, -1);
+        exchange.close();
+    }
+
+    private static void sendNamedStatus(HttpExchange exchange, String value)
+            throws IOException
+    {
+        byte[] body = ("{\"value\":\"" + value + "\"}").getBytes(UTF_8);
+        exchange.getResponseHeaders().set(CONTENT_TYPE.toString(), JSON_UTF_8.toString());
+        exchange.sendResponseHeaders(OK.code(), body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
     }
 
     private static io.airlift.http.client.Response unauthorizedResponse(String... challenges)

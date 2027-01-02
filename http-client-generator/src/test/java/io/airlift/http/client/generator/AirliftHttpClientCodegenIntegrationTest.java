@@ -98,7 +98,7 @@ class AirliftHttpClientCodegenIntegrationTest
                 .contains("public Builder withServiceBearer(BearerTokenProvider tokenProvider)")
                 .contains("public Builder withServiceBasic(String username, String password)")
                 .contains("public Builder withServiceKey(String apiKey)")
-                .contains(".setHeader(\"X-Service-Key\", requireConfigured(serviceKeyApiKey, \"serviceKey\"))");
+                .contains(".setCredentialHeader(HeaderName.of(\"X-Service-Key\"), requireConfigured(serviceKeyApiKey, \"serviceKey\"))");
 
         Path oauthFactory = outputPath.resolve("src/main/java/org/openapitools/client/ApiOAuth2.java");
         assertThat(oauthFactory).exists();
@@ -602,7 +602,7 @@ class AirliftHttpClientCodegenIntegrationTest
         assertThat(client).contains("credentials.applyServiceKey(requestBuilder)");
         assertThat(client).doesNotContain("&amp;");
         assertThat(Files.readString(outputPath.resolve("src/main/java/org/openapitools/client/ApiCredentials.java")))
-                .contains(".setHeader(\"X-Service&Key\", ")
+                .contains(".setCredentialHeader(HeaderName.of(\"X-Service&Key\"), ")
                 .doesNotContain("&amp;");
         verifyGeneratedCodeCompiles(outputPath);
     }
